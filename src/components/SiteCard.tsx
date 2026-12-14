@@ -1,4 +1,4 @@
-import { useState, useEffect, memo, useCallback } from 'react';
+import { useState, useEffect, memo, useCallback, useMemo, type CSSProperties } from 'react';
 import { Site } from '../API/http';
 import { GroupWithSites } from '../types';
 import SiteSettingsModal from './SiteSettingsModal';
@@ -6,27 +6,26 @@ import ConfirmDialog from './ConfirmDialog';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import {
-  Box,
-  Typography,
-  Skeleton,
   Dialog,
   DialogTitle,
   DialogContent,
   List,
   ListItemButton,
   ListItemText,
-  IconButton,
-  Tooltip,
 } from '@mui/material';
 import StarIcon from '@mui/icons-material/Star';
 import StarBorderIcon from '@mui/icons-material/StarBorder';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import NoteIcon from '@mui/icons-material/StickyNote2Outlined';
+import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import { useContextMenu } from './useContextMenu';
 import { ContextMenuPopper } from './ContextMenu';
 import { siteContextActions } from './ContextMenuActions';
-import { getIconProxyUrl } from '../utils/url';
+import { extractDomain, getAvatarHue, getDisplayDomain, getIconProxyUrl } from '../utils/url';
+import { recordRecentSite } from '../utils/recent';
+
+const DEFAULT_ICON_API = 'https://www.faviconextractor.com/favicon/{domain}?larger=true';
 
 interface SiteCardProps {
   site: Site;
@@ -42,6 +41,10 @@ interface SiteCardProps {
   isFavorite?: boolean;
   /** 切换收藏状态 */
   onToggleFavorite?: (siteId: number) => void;
+  /** 复制链接后的轻提示回调 */
+  onCopyUrl?: (url: string) => void;
+  /** 点击站点记录最近访问 */
+  onSiteVisit?: (siteId: number) => void;
   /** 图标懒加载开关（site.lazyLoadImages，默认关闭即 eager） */
   lazyLoadImages?: boolean;
   /** 图标本地缓存开关（site.imageCache，叠加 /api/icon 边缘缓存） */
@@ -60,32 +63,45 @@ const SiteCard = memo(function SiteCard({
   onMoveGroup,
   isFavorite = false,
   onToggleFavorite,
+  onCopyUrl,
+  onSiteVisit,
   lazyLoadImages = false,
   imageCache = false,
 }: SiteCardProps) {
   const [showSettings, setShowSettings] = useState(false);
   const [showMoveDialog, setShowMoveDialog] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [iconError, setIconError] = useState(!site.icon);
+
+  // 多级图标回退：0 = 站点配置的 icon；1 = 使用 iconApi 兜底；2 = 彩色首字母徽章
+  const fallbackIconUrl = useMemo(() => {
+    const domain = extractDomain(site.url);
+    if (!domain) return '';
+    const template = iconApi || DEFAULT_ICON_API;
+    return template.replace('{domain}', domain);
+  }, [site.url, iconApi]);
+
+  const [iconStage, setIconStage] = useState<0 | 1 | 2>(() => {
+    if (site.icon) return 0;
+    return fallbackIconUrl ? 1 : 2;
+  });
   const [imageLoaded, setImageLoaded] = useState(false);
 
-  // 图标资源地址：默认直连 /api/icon 代理（内含 Cloudflare 边缘缓存）；
-  // 开启 site.imageCache 后优先用 Cache API 命中本地副本，二次渲染时零网络往返
-  const iconHref = site.icon ? getIconProxyUrl(site.icon) : '';
-  const [iconSrc, setIconSrc] = useState(iconHref);
-
-  // 站点图标 URL 更新时重置加载/错误状态，避免编辑图标后卡片不刷新
+  // 站点图标或 URL 变化时重置回退阶段
   useEffect(() => {
-    setIconError(!site.icon);
+    setIconStage(site.icon ? 0 : fallbackIconUrl ? 1 : 2);
     setImageLoaded(false);
-  }, [site.icon]);
+  }, [site.icon, fallbackIconUrl]);
+
+  const activeRawIcon = iconStage === 0 ? site.icon : iconStage === 1 ? fallbackIconUrl : '';
+  const iconHref = activeRawIcon ? getIconProxyUrl(activeRawIcon) : '';
+  const [iconSrc, setIconSrc] = useState(iconHref);
 
   useEffect(() => {
     let cancelled = false;
     let objectUrl: string | null = null;
 
     if (
-      !site.icon ||
+      !iconHref ||
       !imageCache ||
       typeof window === 'undefined' ||
       !('caches' in window) ||
@@ -120,7 +136,17 @@ const SiteCard = memo(function SiteCard({
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [iconHref, imageCache, site.icon]);
+  }, [iconHref, imageCache]);
+
+  const handleImageError = useCallback(() => {
+    setImageLoaded(false);
+    setIconStage((prev) => {
+      if (prev === 0 && fallbackIconUrl && fallbackIconUrl !== site.icon) {
+        return 1;
+      }
+      return 2;
+    });
+  }, [fallbackIconUrl, site.icon]);
 
   const { position, close, open } = useContextMenu();
 
@@ -129,16 +155,42 @@ const SiteCard = memo(function SiteCard({
     disabled: !isEditMode,
   });
 
-  const style = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    zIndex: isDragging ? 9999 : 'auto',
-    opacity: isDragging ? 0.7 : 1,
-    position: 'relative' as const,
-  };
+  const dragStyle: CSSProperties | undefined = isEditMode
+    ? {
+        transform: CSS.Transform.toString(transform),
+        transition,
+        zIndex: isDragging ? 9999 : 'auto',
+        opacity: isDragging ? 0.7 : 1,
+        position: 'relative',
+      }
+    : undefined;
 
-  const fallbackIcon = site.name.charAt(0).toUpperCase();
+  const fallbackLetter = (site.name || '?').charAt(0).toUpperCase();
+  const displayDomain = useMemo(() => getDisplayDomain(site.url), [site.url]);
+  const avatarHue = useMemo(
+    () => getAvatarHue(displayDomain || site.name),
+    [displayDomain, site.name]
+  );
   const isPrivate = viewMode === 'edit' && site.is_public === 0;
+
+  const handleCopyLink = useCallback(() => {
+    if (!site.url) return;
+    navigator.clipboard
+      ?.writeText(site.url)
+      .then(() => {
+        onCopyUrl?.(site.url);
+      })
+      .catch(() => {
+        // 剪贴板不可用时静默忽略
+      });
+  }, [site.url, onCopyUrl]);
+
+  const handleVisit = useCallback(() => {
+    if (site.id != null) {
+      recordRecentSite(site.id);
+      onSiteVisit?.(site.id);
+    }
+  }, [site.id, onSiteVisit]);
 
   const handleContextMenu = useCallback(
     (e: React.MouseEvent) => {
@@ -166,242 +218,160 @@ const SiteCard = memo(function SiteCard({
           close();
           setShowMoveDialog(true);
         }
-      : undefined
+      : undefined,
+    handleCopyLink
   );
+
+  const cardClassName = [
+    'site-card',
+    viewMode === 'edit' ? 'site-card--editable' : '',
+    isEditMode ? 'site-card--sorting' : '',
+    isDragging ? 'site-card--dragging' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   const linkInner = (
     <>
-      {/* Icon */}
-      {!iconError && site.icon ? (
-        <Box position='relative' width={34} height={34} flexShrink={0} className='site-card-icon'>
-          {!imageLoaded && (
-            <Skeleton
-              variant='rounded'
-              width={34}
-              height={34}
-              animation={false}
-              sx={{ position: 'absolute' }}
-            />
-          )}
-          <Box
-            component='img'
+      {iconStage < 2 && iconSrc ? (
+        <div className='site-card-icon'>
+          {!imageLoaded && <div className='site-card-icon-placeholder' />}
+          <img
+            className='site-card-icon-img'
             src={iconSrc}
             alt=''
             loading={lazyLoadImages ? 'lazy' : 'eager'}
             decoding='async'
             fetchPriority={lazyLoadImages ? 'low' : 'auto'}
-            sx={{
-              width: 34,
-              height: 34,
-              borderRadius: '8px',
-              objectFit: 'contain',
-              display: imageLoaded ? 'block' : 'none',
-            }}
-            onError={() => setIconError(true)}
+            style={{ display: imageLoaded ? 'block' : 'none' }}
+            onError={handleImageError}
             onLoad={() => setImageLoaded(true)}
           />
-        </Box>
+        </div>
       ) : (
-        <Box
-          sx={{
-            width: 34,
-            height: 34,
-            borderRadius: '9px',
-            bgcolor: 'var(--color-accent-dim)',
-            color: 'var(--color-accent)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-            fontFamily: 'var(--font-heading)',
-            fontSize: '14px',
-            fontWeight: 600,
-          }}
+        <div
+          className='site-card-fallback'
+          style={{ '--avatar-hue': String(avatarHue) } as CSSProperties}
         >
-          {fallbackIcon}
-        </Box>
+          {fallbackLetter}
+        </div>
       )}
 
-      {/* Text */}
-      <Box sx={{ flex: 1, minWidth: 0 }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0 }}>
-          <Typography
-            noWrap
-            sx={{
-              fontFamily: 'var(--font-heading)',
-              fontSize: '14px',
-              fontWeight: 650,
-              color: 'var(--text-primary)',
-              lineHeight: 1.3,
-            }}
-          >
-            {site.name}
-          </Typography>
+      <div className='site-card-body'>
+        <div className='site-card-title-row'>
+          <span className='site-card-title'>{site.name}</span>
           {isPrivate && (
-            <Tooltip title='私密站点（仅管理员可见）'>
-              <LockOutlinedIcon
-                sx={{ fontSize: 13, color: 'var(--text-tertiary)', flexShrink: 0 }}
-              />
-            </Tooltip>
+            <span title='私密站点（仅管理员可见）' style={{ display: 'inline-flex' }}>
+              <LockOutlinedIcon className='site-card-meta-icon' />
+            </span>
           )}
           {site.notes && (
-            <Tooltip title={`备注：${site.notes}`}>
-              <NoteIcon sx={{ fontSize: 13, color: 'var(--text-tertiary)', flexShrink: 0 }} />
-            </Tooltip>
+            <span title={`备注：${site.notes}`} style={{ display: 'inline-flex' }}>
+              <NoteIcon className='site-card-meta-icon' />
+            </span>
           )}
-        </Box>
-        {site.description && (
-          <Typography
-            sx={{
-              fontFamily: 'var(--font-body)',
-              fontSize: '12px',
-              color: 'var(--text-secondary)',
-              lineHeight: 1.3,
-              display: '-webkit-box',
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: 'vertical',
-              overflow: 'hidden',
-            }}
-          >
-            {site.description}
-          </Typography>
+        </div>
+        {site.description ? (
+          <div className='site-card-desc'>{site.description}</div>
+        ) : (
+          displayDomain && (
+            <div className='site-card-desc site-card-desc--domain'>{displayDomain}</div>
+          )
         )}
-      </Box>
+      </div>
     </>
-  );
-
-  const cardContent = (
-    <Box
-      ref={setNodeRef}
-      className='site-card'
-      style={isEditMode ? style : undefined}
-      {...(isEditMode ? { ...attributes, ...listeners } : {})}
-      onContextMenu={handleContextMenu}
-      sx={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 0.5,
-        p: 1.5,
-        borderRadius: 'var(--radius-lg)',
-        border: '1px solid var(--color-border)',
-        bgcolor: 'var(--color-card)',
-        cursor: isEditMode ? 'grab' : 'pointer',
-        minHeight: 68,
-        boxShadow: 'var(--shadow-sm)',
-        '&:hover': {
-          borderColor: 'var(--color-border-strong)',
-          ...(viewMode === 'edit'
-            ? {
-                bgcolor: 'var(--color-card-hover)',
-                boxShadow: 'var(--shadow-md)',
-              }
-            : {}),
-        },
-        '&:hover .site-card-more-btn, &:focus-within .site-card-more-btn': {
-          opacity: 1,
-        },
-        ...(isDragging && {
-          opacity: 0.7,
-          borderColor: 'var(--color-accent-muted)',
-          boxShadow: 'var(--shadow-sm)',
-        }),
-      }}
-    >
-      {/* 主内容区：非拖拽排序态使用原生 <a>，支持中键/Cmd+点击/复制链接/键盘导航与 URL 预览 */}
-      {!isEditMode && site.url ? (
-        <Box
-          component='a'
-          href={site.url}
-          target='_blank'
-          rel='noopener noreferrer'
-          title={site.url}
-          sx={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 1.4,
-            flex: 1,
-            minWidth: 0,
-            textDecoration: 'none',
-            color: 'inherit',
-            borderRadius: 'var(--radius-sm)',
-          }}
-        >
-          {linkInner}
-        </Box>
-      ) : (
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.4, flex: 1, minWidth: 0 }}>
-          {linkInner}
-        </Box>
-      )}
-
-      {/* 右侧操作按钮组（与 <a> 平级，避免嵌套可交互元素） */}
-      <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
-        {onToggleFavorite && site.id != null && (
-          <IconButton
-            size='small'
-            title={isFavorite ? '取消收藏' : '收藏此站点'}
-            aria-label={isFavorite ? '取消收藏' : '收藏此站点'}
-            onPointerDown={(e) => e.stopPropagation()}
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              onToggleFavorite(site.id as number);
-            }}
-            sx={{
-              p: 0.5,
-              color: isFavorite ? 'var(--color-warning)' : 'var(--text-tertiary)',
-              '&:hover': {
-                color: isFavorite ? 'var(--color-warning)' : 'var(--text-secondary)',
-                bgcolor: 'transparent',
-              },
-            }}
-          >
-            {isFavorite ? <StarIcon fontSize='small' /> : <StarBorderIcon fontSize='small' />}
-          </IconButton>
-        )}
-
-        {/* 编辑模式「更多操作」按钮：确保手机/触控端无需右键也能编辑、移动、删除站点 */}
-        {viewMode === 'edit' && !isEditMode && (
-          <IconButton
-            size='small'
-            className='site-card-more-btn'
-            title='站点操作'
-            aria-label={`操作站点 ${site.name}`}
-            onPointerDown={(e) => e.stopPropagation()}
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={handleMoreClick}
-            sx={{
-              p: 0.5,
-              color: 'var(--text-tertiary)',
-              opacity: 0,
-              transition: 'opacity 140ms ease, color 140ms ease',
-              '@media (hover: none), (pointer: coarse)': {
-                opacity: 0.72,
-              },
-              '&:hover, &:focus-visible': {
-                opacity: 1,
-                color: 'var(--text-primary)',
-                bgcolor: 'var(--color-accent-dim)',
-              },
-            }}
-          >
-            <MoreVertIcon sx={{ fontSize: 18 }} />
-          </IconButton>
-        )}
-      </Box>
-    </Box>
   );
 
   return (
     <>
-      {cardContent}
+      <div
+        ref={setNodeRef}
+        className={cardClassName}
+        style={dragStyle}
+        {...(isEditMode ? { ...attributes, ...listeners } : {})}
+        onContextMenu={handleContextMenu}
+      >
+        {/* 主内容区：非拖拽排序态使用原生 <a>，支持中键/Cmd+点击/复制链接/键盘导航与 URL 预览 */}
+        {!isEditMode && site.url ? (
+          <a
+            className='site-card-link'
+            href={site.url}
+            target='_blank'
+            rel='noopener noreferrer'
+            title={site.notes ? `${site.url}\n备注：${site.notes}` : site.url}
+            onClick={handleVisit}
+            onAuxClick={(e) => {
+              if (e.button === 1) handleVisit();
+            }}
+          >
+            {linkInner}
+          </a>
+        ) : (
+          <div className='site-card-link'>{linkInner}</div>
+        )}
+
+        {/* 右侧操作按钮组（原生 button，零 Emotion 运行时开销） */}
+        <div className='site-card-actions'>
+          {!isEditMode && site.url && (
+            <button
+              type='button'
+              className='site-card-action-btn site-card-action-btn--hover'
+              title='复制链接'
+              aria-label={`复制 ${site.name} 的链接`}
+              onPointerDown={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                handleCopyLink();
+              }}
+            >
+              <ContentCopyIcon sx={{ fontSize: 15 }} />
+            </button>
+          )}
+
+          {onToggleFavorite && site.id != null && (
+            <button
+              type='button'
+              className={`site-card-action-btn ${isFavorite ? 'site-card-action-btn--fav-active' : ''}`}
+              title={isFavorite ? '取消收藏' : '收藏此站点'}
+              aria-label={isFavorite ? '取消收藏' : '收藏此站点'}
+              onPointerDown={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onToggleFavorite(site.id as number);
+              }}
+            >
+              {isFavorite ? (
+                <StarIcon sx={{ fontSize: 18 }} />
+              ) : (
+                <StarBorderIcon sx={{ fontSize: 18 }} />
+              )}
+            </button>
+          )}
+
+          {viewMode === 'edit' && !isEditMode && (
+            <button
+              type='button'
+              className='site-card-action-btn site-card-action-btn--hover site-card-action-btn--touch-visible'
+              title='站点操作'
+              aria-label={`操作站点 ${site.name}`}
+              onPointerDown={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={handleMoreClick}
+            >
+              <MoreVertIcon sx={{ fontSize: 18 }} />
+            </button>
+          )}
+        </div>
+      </div>
 
       {position && (
         <ContextMenuPopper position={position} onClose={close} actions={contextActions} />
       )}
 
-      {/* 移动到分组对话框（仅打开时挂载，避免数百张卡片各自挂载空 Dialog） */}
       {showMoveDialog && (
         <Dialog
           open={showMoveDialog}

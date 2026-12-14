@@ -68,6 +68,17 @@ export interface GroupWithSites extends Group {
   sites: Site[];
 }
 
+// 首屏聚合初始化响应（单次 RTT 完成鉴权检查 + 分组站点 + 全局配置）
+export interface BootstrapResponse {
+  auth: {
+    enabled: boolean;
+    guestAvailable: boolean;
+    authenticated: boolean;
+  };
+  groups: GroupWithSites[] | null;
+  configs: Record<string, string> | null;
+}
+
 // 链接检测结果
 export interface LinkCheckResult {
   url: string;

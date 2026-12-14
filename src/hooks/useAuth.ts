@@ -2,13 +2,22 @@
 import { useState, useCallback } from 'react';
 import { NavigationClient } from '../API/client';
 import { MockNavigationClient } from '../API/mock';
+import type { GroupWithSites } from '../API/http';
+import { clearSnapshot, readLastScope, readSnapshot, type CacheScope } from '../utils/cache';
 
 type ViewMode = 'readonly' | 'edit';
+
+export interface BootstrapPayload {
+  groups: GroupWithSites[] | null;
+  configs: Record<string, string> | null;
+  scope: CacheScope;
+}
 
 interface UseAuthOptions {
   api: NavigationClient | MockNavigationClient;
   onLoginSuccess?: () => Promise<void>;
   onLogout?: () => Promise<void>;
+  onBootstrapData?: (payload: BootstrapPayload) => void;
 }
 
 // 游客模式的会话标记：游客进入后写 localStorage，刷新后不再弹登录墙（纯前端状态，不生成 token）
@@ -32,68 +41,117 @@ function writeGuestMode(active: boolean): void {
   }
 }
 
-export function useAuth({ api, onLoginSuccess, onLogout }: UseAuthOptions) {
-  const [isAuthChecking, setIsAuthChecking] = useState(true);
+export function useAuth({ api, onLoginSuccess, onLogout, onBootstrapData }: UseAuthOptions) {
+  // SWR 首屏直出：若本地存在同会话快照，首帧跳过全屏转圈直接展示，后台用 /api/bootstrap 校验刷新
+  const initialScope = readLastScope();
+  const hasInitialSnapshot = Boolean(initialScope && readSnapshot(initialScope));
+
+  const [isAuthChecking, setIsAuthChecking] = useState(!hasInitialSnapshot);
   const [isAuthRequired, setIsAuthRequired] = useState(false);
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(
+    hasInitialSnapshot && initialScope === 'admin'
+  );
   const [guestAvailable, setGuestAvailable] = useState(false); // 是否允许游客访问公开内容
-  const [isGuestMode, setIsGuestMode] = useState(false); // 当前是否处于游客会话（只读浏览公开内容）
+  const [isGuestMode, setIsGuestMode] = useState(
+    hasInitialSnapshot && initialScope === 'guest' && readGuestMode()
+  );
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loginLoading, setLoginLoading] = useState(false);
-  const [viewMode, setViewMode] = useState<ViewMode>('readonly');
+  const [viewMode, setViewMode] = useState<ViewMode>(
+    hasInitialSnapshot && initialScope === 'admin' ? 'edit' : 'readonly'
+  );
 
+  // 单次 RTT 初始化：优先调用 /api/bootstrap 合并鉴权、分组站点与配置
   const checkAuthStatus = useCallback(async () => {
     try {
-      setIsAuthChecking(true);
+      if (!hasInitialSnapshot) {
+        setIsAuthChecking(true);
+      }
 
-      const result = await api.checkAuthStatus();
+      const boot = await api.bootstrap();
+      const { enabled, guestAvailable: canGuest, authenticated } = boot.auth;
 
-      if (!result) {
-        if (api.isLoggedIn()) {
-          api.logout();
-        }
-        setIsAuthenticated(false);
-        // 获取认证配置：认证是否启用 + 游客模式是否可用
-        const authConfig = await api.getAuthConfig();
-        setGuestAvailable(authConfig.enabled && authConfig.guestAvailable);
-        // 刷新页面时恢复游客会话：认证开启 + 游客开放 + 存在游客标记 → 跳过登录墙直接进入只读模式
-        const guestModeActive = readGuestMode();
-        if (!authConfig.enabled || !authConfig.guestAvailable) {
-          writeGuestMode(false); // 站点关闭了游客模式，清除标记
-        }
-        const isRestoredGuest = guestModeActive && authConfig.enabled && authConfig.guestAvailable;
-        const requiresLogin = authConfig.enabled && !isRestoredGuest;
-        setIsGuestMode(isRestoredGuest);
-        setIsAuthRequired(requiresLogin);
-        setViewMode('readonly');
-        // 仅在不拦截登录墙时（认证未开启，或已进入游客会话）才拉取页面数据，避免未登录时发无效请求
-        if (!requiresLogin) {
-          await onLoginSuccess?.();
-        }
-      } else {
+      if (!enabled) {
+        // 未启用认证：所有人均为可编辑模式
         setIsAuthenticated(true);
         setIsAuthRequired(false);
         setGuestAvailable(false);
         setIsGuestMode(false);
         setViewMode('edit');
-        writeGuestMode(false); // 已是登录用户，清除游客标记
-        await onLoginSuccess?.();
+        writeGuestMode(false);
+        onBootstrapData?.({ groups: boot.groups, configs: boot.configs, scope: 'admin' });
+        return;
+      }
+
+      if (authenticated) {
+        setIsAuthenticated(true);
+        setIsAuthRequired(false);
+        setGuestAvailable(false);
+        setIsGuestMode(false);
+        setViewMode('edit');
+        writeGuestMode(false);
+        onBootstrapData?.({ groups: boot.groups, configs: boot.configs, scope: 'admin' });
+      } else {
+        // 未认证（可能是游客或需要登录）：立即清理管理员缓存防止私密数据残留
+        clearSnapshot('admin');
+        setIsAuthenticated(false);
+        setGuestAvailable(canGuest);
+
+        const guestModeActive = readGuestMode();
+        if (!canGuest) {
+          writeGuestMode(false);
+          clearSnapshot('guest');
+        }
+        const isRestoredGuest = guestModeActive && canGuest;
+        const requiresLogin = !isRestoredGuest;
+
+        setIsGuestMode(isRestoredGuest);
+        setIsAuthRequired(requiresLogin);
+        setViewMode('readonly');
+
+        if (!requiresLogin) {
+          onBootstrapData?.({ groups: boot.groups, configs: boot.configs, scope: 'guest' });
+        }
       }
     } catch {
-      setIsAuthenticated(false);
-      setIsAuthRequired(false);
-      setGuestAvailable(false);
-      setIsGuestMode(false);
-      setViewMode('readonly');
+      // 网络异常或旧版后端无 /api/bootstrap 时的兜底路径
       try {
-        await onLoginSuccess?.();
+        const result = await api.checkAuthStatus();
+        if (!result) {
+          clearSnapshot('admin');
+          setIsAuthenticated(false);
+          const authConfig = await api.getAuthConfig();
+          setGuestAvailable(authConfig.enabled && authConfig.guestAvailable);
+          const guestModeActive = readGuestMode();
+          const isRestoredGuest =
+            guestModeActive && authConfig.enabled && authConfig.guestAvailable;
+          const requiresLogin = authConfig.enabled && !isRestoredGuest;
+          setIsGuestMode(isRestoredGuest);
+          setIsAuthRequired(requiresLogin);
+          setViewMode('readonly');
+          if (!requiresLogin) {
+            await onLoginSuccess?.();
+          }
+        } else {
+          setIsAuthenticated(true);
+          setIsAuthRequired(false);
+          setGuestAvailable(false);
+          setIsGuestMode(false);
+          setViewMode('edit');
+          writeGuestMode(false);
+          await onLoginSuccess?.();
+        }
       } catch {
-        // 静默失败
+        setIsAuthenticated(false);
+        setIsAuthRequired(false);
+        setGuestAvailable(false);
+        setIsGuestMode(false);
+        setViewMode('readonly');
       }
     } finally {
       setIsAuthChecking(false);
     }
-  }, [api, onLoginSuccess]);
+  }, [api, hasInitialSnapshot, onBootstrapData, onLoginSuccess]);
 
   // 游客登录：在站点启用认证但开放公开内容时，以游客身份浏览公开分组/站点
   const handleGuestLogin = useCallback(async () => {
@@ -114,7 +172,7 @@ export function useAuth({ api, onLoginSuccess, onLogout }: UseAuthOptions) {
       setGuestAvailable(true);
       setIsGuestMode(true);
       setViewMode('readonly');
-      writeGuestMode(true); // 持久化游客会话：刷新后跳过登录墙直接进入只读模式
+      writeGuestMode(true);
       await onLoginSuccess?.();
       return true;
     } catch (error) {
@@ -140,7 +198,7 @@ export function useAuth({ api, onLoginSuccess, onLogout }: UseAuthOptions) {
           setGuestAvailable(false);
           setIsGuestMode(false);
           setViewMode('edit');
-          writeGuestMode(false); // 登录成功，清除游客标记
+          writeGuestMode(false);
           await onLoginSuccess?.();
         } else {
           const message = loginResponse?.message || '用户名或密码错误';
@@ -165,15 +223,17 @@ export function useAuth({ api, onLoginSuccess, onLogout }: UseAuthOptions) {
 
   const handleLogout = useCallback(async () => {
     await api.logout();
-    writeGuestMode(false); // 登出后清除游客标记：下次访问按站点配置重新呈现登录页或游客入口
+    clearSnapshot('admin');
+    writeGuestMode(false);
     setIsAuthenticated(false);
     setIsGuestMode(false);
-    // 登出后检查认证是否启用，如果启用则显示登录页面
     const authConfig = await api.getAuthConfig();
     setIsAuthRequired(authConfig.enabled);
     setGuestAvailable(authConfig.enabled && authConfig.guestAvailable);
     setViewMode('readonly');
-    await onLogout?.();
+    if (!authConfig.enabled) {
+      await onLogout?.();
+    }
   }, [api, onLogout]);
 
   return {

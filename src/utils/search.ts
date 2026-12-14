@@ -1,5 +1,5 @@
 /**
- * 站内搜索工具函数
+ * 站内搜索工具函数（支持空格多关键词 AND 分词 + 相关度权重排序）
  */
 
 import type { Group, Site } from '../API/http';
@@ -19,67 +19,103 @@ export interface SearchResultItem {
   matchedFields: string[]; // 匹配到的字段名称，用于高亮显示
 }
 
-/**
- * 模糊匹配函数
- */
-function fuzzyMatch(text: string, query: string): boolean {
-  if (!text || !query) return false;
-  const lowerText = text.toLowerCase();
-  const lowerQuery = query.toLowerCase();
-  return lowerText.includes(lowerQuery);
+interface ScoredResult {
+  item: SearchResultItem;
+  score: number;
+}
+
+function tokenize(query: string): string[] {
+  return query.trim().toLowerCase().split(/\s+/).filter(Boolean);
 }
 
 /**
- * 搜索站点
+ * 搜索站点（支持多词 AND 匹配与按字段权重打分）
  */
 function searchSites(
   sites: Site[],
-  query: string,
+  tokens: string[],
+  fullLowerQuery: string,
   groupsMap: Map<number, Group>
-): SearchResultItem[] {
-  const results: SearchResultItem[] = [];
-  const lowerQuery = query.toLowerCase().trim();
-
-  if (!lowerQuery) return results;
+): ScoredResult[] {
+  const results: ScoredResult[] = [];
+  if (tokens.length === 0) return results;
 
   for (const site of sites) {
-    const matchedFields: string[] = [];
+    if (site.id === undefined) continue;
+    const group = groupsMap.get(site.group_id);
+    const groupName = group?.name || '';
 
-    // 匹配网站名称
-    if (fuzzyMatch(site.name, lowerQuery)) {
-      matchedFields.push('name');
+    const lowerName = (site.name || '').toLowerCase();
+    const lowerUrl = (site.url || '').toLowerCase();
+    const lowerDesc = (site.description || '').toLowerCase();
+    const lowerNotes = (site.notes || '').toLowerCase();
+    const lowerGroup = groupName.toLowerCase();
+
+    let allTokensMatched = true;
+    let score = 0;
+    const matchedFieldSet = new Set<string>();
+
+    for (const token of tokens) {
+      let tokenScore = 0;
+      if (lowerName === token) {
+        tokenScore = Math.max(tokenScore, 100);
+        matchedFieldSet.add('name');
+      } else if (lowerName.startsWith(token)) {
+        tokenScore = Math.max(tokenScore, 75);
+        matchedFieldSet.add('name');
+      } else if (lowerName.includes(token)) {
+        tokenScore = Math.max(tokenScore, 55);
+        matchedFieldSet.add('name');
+      }
+
+      if (lowerGroup && lowerGroup.includes(token)) {
+        tokenScore = Math.max(tokenScore, 32);
+        matchedFieldSet.add('group');
+      }
+
+      if (lowerUrl && lowerUrl.includes(token)) {
+        tokenScore = Math.max(tokenScore, 28);
+        matchedFieldSet.add('url');
+      }
+
+      if (lowerDesc && lowerDesc.includes(token)) {
+        tokenScore = Math.max(tokenScore, 20);
+        matchedFieldSet.add('description');
+      }
+
+      if (lowerNotes && lowerNotes.includes(token)) {
+        tokenScore = Math.max(tokenScore, 12);
+        matchedFieldSet.add('notes');
+      }
+
+      if (tokenScore === 0) {
+        allTokensMatched = false;
+        break;
+      }
+      score += tokenScore;
     }
 
-    // 匹配 URL
-    if (site.url && fuzzyMatch(site.url, lowerQuery)) {
-      matchedFields.push('url');
-    }
+    if (!allTokensMatched) continue;
 
-    // 匹配描述
-    if (site.description && fuzzyMatch(site.description, lowerQuery)) {
-      matchedFields.push('description');
-    }
+    // 整词连续命中额外加分
+    if (lowerName === fullLowerQuery) score += 60;
+    else if (lowerName.startsWith(fullLowerQuery)) score += 30;
+    else if (lowerName.includes(fullLowerQuery)) score += 15;
 
-    // 匹配备注
-    if (site.notes && fuzzyMatch(site.notes, lowerQuery)) {
-      matchedFields.push('notes');
-    }
-
-    // 如果有任何字段匹配，添加到结果
-    if (matchedFields.length > 0 && site.id !== undefined) {
-      const group = groupsMap.get(site.group_id);
-      results.push({
+    results.push({
+      score,
+      item: {
         type: 'site',
         id: site.id,
         groupId: site.group_id,
-        groupName: group?.name || '未知分组',
+        groupName: groupName || '未知分组',
         name: site.name,
         url: site.url,
         description: site.description,
         notes: site.notes,
-        matchedFields,
-      });
-    }
+        matchedFields: Array.from(matchedFieldSet),
+      },
+    });
   }
 
   return results;
@@ -88,29 +124,39 @@ function searchSites(
 /**
  * 搜索分组
  */
-function searchGroups(groups: Group[], query: string): SearchResultItem[] {
-  const results: SearchResultItem[] = [];
-  const lowerQuery = query.toLowerCase().trim();
-
-  if (!lowerQuery) return results;
+function searchGroups(groups: Group[], tokens: string[], fullLowerQuery: string): ScoredResult[] {
+  const results: ScoredResult[] = [];
+  if (tokens.length === 0) return results;
 
   for (const group of groups) {
-    const matchedFields: string[] = [];
+    if (group.id === undefined) continue;
+    const lowerName = (group.name || '').toLowerCase();
 
-    // 匹配分组名称
-    if (fuzzyMatch(group.name, lowerQuery)) {
-      matchedFields.push('name');
+    let allMatched = true;
+    let score = 0;
+
+    for (const token of tokens) {
+      if (lowerName === token) score += 90;
+      else if (lowerName.startsWith(token)) score += 65;
+      else if (lowerName.includes(token)) score += 45;
+      else {
+        allMatched = false;
+        break;
+      }
     }
 
-    // 如果有任何字段匹配，添加到结果
-    if (matchedFields.length > 0 && group.id !== undefined) {
-      results.push({
+    if (!allMatched) continue;
+    if (lowerName === fullLowerQuery) score += 40;
+
+    results.push({
+      score,
+      item: {
         type: 'group',
         id: group.id,
         name: group.name,
-        matchedFields,
-      });
-    }
+        matchedFields: ['name'],
+      },
+    });
   }
 
   return results;
@@ -118,11 +164,6 @@ function searchGroups(groups: Group[], query: string): SearchResultItem[] {
 
 /**
  * 站内搜索主函数
- *
- * @param query 搜索关键词
- * @param groups 分组列表
- * @param sites 站点列表
- * @param maxResults 返回结果上限（默认 50，防止大数据集卡顿）
  */
 export function searchInternal(
   query: string,
@@ -131,11 +172,12 @@ export function searchInternal(
   maxResults: number = 50
 ): SearchResultItem[] {
   try {
-    if (!query || !query.trim()) {
+    const tokens = tokenize(query);
+    if (tokens.length === 0) {
       return [];
     }
 
-    // 创建分组 ID 到分组的映射
+    const fullLowerQuery = query.trim().toLowerCase();
     const groupsMap = new Map<number, Group>();
     for (const group of groups) {
       if (group.id !== undefined) {
@@ -143,12 +185,13 @@ export function searchInternal(
       }
     }
 
-    // 搜索站点和分组
-    const siteResults = searchSites(sites, query, groupsMap);
-    const groupResults = searchGroups(groups, query);
+    const siteResults = searchSites(sites, tokens, fullLowerQuery, groupsMap);
+    const groupResults = searchGroups(groups, tokens, fullLowerQuery);
 
-    // 合并结果，站点优先，截断上限
-    return [...siteResults, ...groupResults].slice(0, maxResults);
+    return [...siteResults, ...groupResults]
+      .sort((a, b) => b.score - a.score)
+      .slice(0, maxResults)
+      .map((entry) => entry.item);
   } catch (error) {
     console.error('搜索出错:', error);
     return [];

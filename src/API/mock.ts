@@ -6,6 +6,7 @@ import {
   ImportResult,
   GroupWithSites,
   LinkCheckResult,
+  BootstrapResponse,
 } from './http';
 // 模拟数据
 const mockGroups: Group[] = [
@@ -179,6 +180,34 @@ export class MockNavigationClient {
   // 登出
   logout(): void {
     this.clearToken();
+  }
+
+  // 首屏聚合初始化（与真实 /api/bootstrap 接口保持一致）
+  async bootstrap(): Promise<BootstrapResponse> {
+    const authenticated = await this.checkAuthStatus();
+    const authConfig = await this.getAuthConfig();
+    const canRead = !authConfig.enabled || authenticated || authConfig.guestAvailable;
+    if (!canRead) {
+      return {
+        auth: {
+          enabled: authConfig.enabled,
+          guestAvailable: authConfig.guestAvailable,
+          authenticated,
+        },
+        groups: null,
+        configs: null,
+      };
+    }
+    const [groups, configs] = await Promise.all([this.getGroupsWithSites(), this.getConfigs()]);
+    return {
+      auth: {
+        enabled: authConfig.enabled,
+        guestAvailable: authConfig.guestAvailable,
+        authenticated,
+      },
+      groups,
+      configs,
+    };
   }
 
   // 检查身份验证状态

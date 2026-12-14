@@ -26,7 +26,9 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import CheckIcon from '@mui/icons-material/Check';
 import LanguageIcon from '@mui/icons-material/Language';
 import FolderIcon from '@mui/icons-material/Folder';
-import SearchOffIcon from '@mui/icons-material/SearchOff';
+import HistoryIcon from '@mui/icons-material/History';
+import StarIcon from '@mui/icons-material/Star';
+import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import { searchInternal, type SearchResultItem } from '../utils/search';
 import {
   SEARCH_ENGINES,
@@ -38,40 +40,58 @@ import {
   type SearchEngine,
 } from '../config/searchEngines';
 import type { Group, Site } from '../API/http';
+import { recordRecentSite } from '../utils/recent';
 
 interface SearchDialogProps {
   open: boolean;
   onClose: () => void;
   groups: Group[];
   sites: Site[];
+  recentSiteIds?: number[];
+  favoriteIds?: Set<number>;
   onInternalResultClick?: (result: SearchResultItem) => void;
+  onSiteVisit?: (siteId: number) => void;
 }
 
 type SearchMode = 'internal' | 'external';
 
+interface QuickEntry {
+  kind: 'recent' | 'favorite';
+  result: SearchResultItem;
+}
+
 function highlightText(text: string, query: string): React.ReactNode {
   if (!text || !query.trim()) return text;
-  const trimmed = query.trim();
-  const idx = text.toLowerCase().indexOf(trimmed.toLowerCase());
-  if (idx === -1) return text;
-  return (
-    <>
-      {text.slice(0, idx)}
-      <Box
-        component='mark'
-        sx={{
-          bgcolor: 'var(--color-accent-dim)',
-          color: 'var(--color-accent)',
-          fontWeight: 600,
-          px: '2px',
-          borderRadius: '3px',
-        }}
-      >
-        {text.slice(idx, idx + trimmed.length)}
-      </Box>
-      {text.slice(idx + trimmed.length)}
-    </>
-  );
+  const tokens = query
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+  const lowerText = text.toLowerCase();
+  for (const token of tokens) {
+    const idx = lowerText.indexOf(token.toLowerCase());
+    if (idx !== -1) {
+      return (
+        <>
+          {text.slice(0, idx)}
+          <Box
+            component='mark'
+            sx={{
+              bgcolor: 'var(--color-accent-dim)',
+              color: 'var(--color-accent)',
+              fontWeight: 600,
+              px: '2px',
+              borderRadius: '3px',
+            }}
+          >
+            {text.slice(idx, idx + token.length)}
+          </Box>
+          {text.slice(idx + token.length)}
+        </>
+      );
+    }
+  }
+  return text;
 }
 
 export default function SearchDialog({
@@ -79,7 +99,10 @@ export default function SearchDialog({
   onClose,
   groups,
   sites,
+  recentSiteIds = [],
+  favoriteIds,
   onInternalResultClick,
+  onSiteVisit,
 }: SearchDialogProps) {
   const [query, setQuery] = useState('');
   const [mode, setMode] = useState<SearchMode>('internal');
@@ -97,33 +120,101 @@ export default function SearchDialog({
   const inputRef = useRef<HTMLInputElement>(null);
   const activeItemRef = useRef<HTMLDivElement>(null);
 
-  // 打开时自动聚焦输入框；关闭时清空关键词
+  const focusInputSafely = useCallback(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    // preventScroll 防止聚焦瞬间触发视口/弹窗容器微滚动造成视觉抖动
+    input.focus({ preventScroll: true });
+    input.select();
+  }, []);
+
   useEffect(() => {
-    if (open) {
-      const raf = requestAnimationFrame(() => {
-        inputRef.current?.focus();
-        inputRef.current?.select();
-      });
-      return () => cancelAnimationFrame(raf);
-    } else {
-      setQuery('');
-      setSelectedIndex(0);
+    if (!open) {
       setEngineAnchor(null);
     }
-    return undefined;
   }, [open]);
+
+  const groupNameMap = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const g of groups) {
+      if (g.id !== undefined) map.set(g.id, g.name);
+    }
+    return map;
+  }, [groups]);
+
+  // 空输入快捷列表：优先展示「最近访问」，再补充「我的收藏」（去重）
+  const quickEntries = useMemo<QuickEntry[]>(() => {
+    if (mode !== 'internal' || query.trim()) return [];
+    const siteById = new Map<number, Site>();
+    for (const s of sites) {
+      if (s.id !== undefined) siteById.set(s.id, s);
+    }
+    const entries: QuickEntry[] = [];
+    const seen = new Set<number>();
+
+    for (const id of recentSiteIds.slice(0, 6)) {
+      const s = siteById.get(id);
+      if (!s || s.id === undefined || seen.has(s.id)) continue;
+      seen.add(s.id);
+      entries.push({
+        kind: 'recent',
+        result: {
+          type: 'site',
+          id: s.id,
+          groupId: s.group_id,
+          groupName: groupNameMap.get(s.group_id) || '未知分组',
+          name: s.name,
+          url: s.url,
+          description: s.description,
+          notes: s.notes,
+          matchedFields: [],
+        },
+      });
+    }
+
+    if (favoriteIds && favoriteIds.size > 0) {
+      for (const id of favoriteIds) {
+        if (entries.length >= 10) break;
+        const s = siteById.get(id);
+        if (!s || s.id === undefined || seen.has(s.id)) continue;
+        seen.add(s.id);
+        entries.push({
+          kind: 'favorite',
+          result: {
+            type: 'site',
+            id: s.id,
+            groupId: s.group_id,
+            groupName: groupNameMap.get(s.group_id) || '未知分组',
+            name: s.name,
+            url: s.url,
+            description: s.description,
+            notes: s.notes,
+            matchedFields: [],
+          },
+        });
+      }
+    }
+
+    return entries;
+  }, [mode, query, sites, recentSiteIds, favoriteIds, groupNameMap]);
 
   const results = useMemo<SearchResultItem[]>(() => {
     if (mode !== 'internal' || !query.trim()) return [];
     return searchInternal(query, groups, sites, 50);
   }, [mode, query, groups, sites]);
 
-  // 结果变化时重置选中项到首条
-  useEffect(() => {
-    setSelectedIndex(results.length > 0 ? 0 : -1);
-  }, [results]);
+  const trimmedQuery = query.trim();
+  const isFallbackExternal = mode === 'internal' && Boolean(trimmedQuery) && results.length === 0;
+  const activeListLength = trimmedQuery
+    ? isFallbackExternal
+      ? 1
+      : results.length
+    : quickEntries.length;
 
-  // 键盘导航时确保选中项始终滚入可视区域
+  useEffect(() => {
+    setSelectedIndex(activeListLength > 0 ? 0 : -1);
+  }, [activeListLength, trimmedQuery, mode]);
+
   useEffect(() => {
     activeItemRef.current?.scrollIntoView({ block: 'nearest' });
   }, [selectedIndex]);
@@ -132,11 +223,13 @@ export default function SearchDialog({
     (result: SearchResultItem) => {
       onClose();
       if (result.type === 'site' && result.url) {
+        recordRecentSite(result.id);
+        onSiteVisit?.(result.id);
         window.open(result.url, '_blank', 'noopener,noreferrer');
       }
       onInternalResultClick?.(result);
     },
-    [onClose, onInternalResultClick]
+    [onClose, onInternalResultClick, onSiteVisit]
   );
 
   const handleExternalSearch = useCallback(() => {
@@ -151,23 +244,33 @@ export default function SearchDialog({
     if (mode === 'internal') {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        if (results.length > 0) {
-          setSelectedIndex((prev) => (prev < results.length - 1 ? prev + 1 : 0));
+        if (activeListLength > 0) {
+          setSelectedIndex((prev) => (prev < activeListLength - 1 ? prev + 1 : 0));
         }
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        if (results.length > 0) {
-          setSelectedIndex((prev) => (prev > 0 ? prev - 1 : results.length - 1));
+        if (activeListLength > 0) {
+          setSelectedIndex((prev) => (prev > 0 ? prev - 1 : activeListLength - 1));
         }
       } else if (e.key === 'Enter') {
         e.preventDefault();
+        if (isFallbackExternal) {
+          handleExternalSearch();
+          return;
+        }
+        if (!trimmedQuery) {
+          const entry =
+            selectedIndex >= 0 && selectedIndex < quickEntries.length
+              ? quickEntries[selectedIndex]
+              : quickEntries[0];
+          if (entry) handleResultClick(entry.result);
+          return;
+        }
         const target =
           selectedIndex >= 0 && selectedIndex < results.length
             ? results[selectedIndex]
             : results[0];
-        if (target) {
-          handleResultClick(target);
-        }
+        if (target) handleResultClick(target);
       }
     } else if (e.key === 'Enter') {
       e.preventDefault();
@@ -183,10 +286,8 @@ export default function SearchDialog({
     } catch {
       // 忽略存储不可用
     }
-    inputRef.current?.focus();
+    focusInputSafely();
   };
-
-  if (!open) return null;
 
   return (
     <Dialog
@@ -194,18 +295,27 @@ export default function SearchDialog({
       onClose={onClose}
       maxWidth='sm'
       fullWidth
-      sx={{
-        '& .MuiDialog-container': {
-          alignItems: 'flex-start',
-          pt: { xs: 4, sm: 10 },
-        },
-      }}
+      disableRestoreFocus
+      transitionDuration={{ enter: 140, exit: 90 }}
       slotProps={{
+        transition: {
+          onEntered: focusInputSafely,
+          onExited: () => {
+            setQuery('');
+            setSelectedIndex(0);
+          },
+        },
         paper: {
           sx: {
             overflow: 'hidden',
             borderRadius: 'var(--radius-xl)',
           },
+        },
+      }}
+      sx={{
+        '& .MuiDialog-container': {
+          alignItems: 'flex-start',
+          pt: { xs: 4, sm: 10 },
         },
       }}
     >
@@ -278,7 +388,7 @@ export default function SearchDialog({
           onKeyDown={handleKeyDown}
           placeholder={
             mode === 'internal'
-              ? '搜索站点名称、链接、描述或备注...'
+              ? '搜索站点、分组（支持空格多关键词）...'
               : `使用 ${selectedEngine.name} 搜索，或直接输入网址...`
           }
           inputProps={{
@@ -304,7 +414,7 @@ export default function SearchDialog({
           onChange={(_e, next: SearchMode | null) => {
             if (next) {
               setMode(next);
-              inputRef.current?.focus();
+              focusInputSafely();
             }
           }}
           sx={{ flexShrink: 0 }}
@@ -322,44 +432,184 @@ export default function SearchDialog({
         </ToggleButtonGroup>
       </Box>
 
-      {/* 结果列表区 */}
-      <Box sx={{ maxHeight: '60vh', overflowY: 'auto' }}>
+      {/* 结果列表区：固定最小高度减少输入过程中的垂直跳动 */}
+      <Box sx={{ minHeight: 180, maxHeight: '56vh', overflowY: 'auto' }}>
         {mode === 'external' ? (
-          <Box sx={{ p: 3, textAlign: 'center', color: 'var(--text-secondary)' }}>
+          <Box
+            sx={{
+              p: 3,
+              minHeight: 180,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              textAlign: 'center',
+              color: 'var(--text-secondary)',
+            }}
+          >
             <Typography variant='body2'>
-              {query.trim()
-                ? isUrl(query.trim())
-                  ? `按 Enter 直接访问 ${normalizeUrl(query.trim())}`
-                  : `按 Enter 使用 ${selectedEngine.name} 搜索「${query.trim()}」`
+              {trimmedQuery
+                ? isUrl(trimmedQuery)
+                  ? `按 Enter 直接访问 ${normalizeUrl(trimmedQuery)}`
+                  : `按 Enter 使用 ${selectedEngine.name} 搜索「${trimmedQuery}」`
                 : `输入关键词按 Enter 通过 ${selectedEngine.name} 搜索，或输入网址直接打开`}
             </Typography>
           </Box>
-        ) : !query.trim() ? (
-          <Box sx={{ px: 2.5, py: 3, color: 'var(--text-tertiary)', textAlign: 'center' }}>
-            <Typography variant='body2'>
-              支持按站点名、URL、描述、备注或分组名快速定位（共 {sites.length} 个站点、
-              {groups.length} 个分组）
+        ) : !trimmedQuery ? (
+          quickEntries.length > 0 ? (
+            <List dense sx={{ py: 0.75 }}>
+              <Typography
+                variant='caption'
+                sx={{
+                  px: 2,
+                  py: 0.5,
+                  display: 'block',
+                  color: 'var(--text-tertiary)',
+                  fontWeight: 600,
+                }}
+              >
+                快速直达（最近访问 &amp; 收藏）
+              </Typography>
+              {quickEntries.map((entry, index) => {
+                const isSelected = index === selectedIndex;
+                return (
+                  <ListItemButton
+                    key={`quick-${entry.kind}-${entry.result.id}`}
+                    ref={isSelected ? activeItemRef : undefined}
+                    selected={isSelected}
+                    onClick={() => handleResultClick(entry.result)}
+                    onMouseEnter={() => setSelectedIndex(index)}
+                    sx={{
+                      mx: 1,
+                      my: 0.25,
+                      borderRadius: 'var(--radius-md)',
+                      '&.Mui-selected': {
+                        bgcolor: 'var(--color-accent-dim)',
+                        '&:hover': { bgcolor: 'var(--color-accent-dim)' },
+                      },
+                    }}
+                  >
+                    <ListItemIcon sx={{ minWidth: 34 }}>
+                      {entry.kind === 'recent' ? (
+                        <HistoryIcon sx={{ fontSize: 17, color: 'var(--text-tertiary)' }} />
+                      ) : (
+                        <StarIcon sx={{ fontSize: 17, color: 'var(--color-warning)' }} />
+                      )}
+                    </ListItemIcon>
+                    <ListItemText
+                      primary={
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
+                          <Typography
+                            variant='body2'
+                            noWrap
+                            sx={{ fontWeight: 600, color: 'var(--text-primary)' }}
+                          >
+                            {entry.result.name}
+                          </Typography>
+                          <Chip
+                            label={entry.result.groupName}
+                            size='small'
+                            sx={{
+                              height: 18,
+                              fontSize: '11px',
+                              bgcolor: 'var(--color-card)',
+                              color: 'var(--text-secondary)',
+                              flexShrink: 0,
+                            }}
+                          />
+                        </Box>
+                      }
+                      secondary={
+                        entry.result.url && (
+                          <Typography
+                            variant='caption'
+                            noWrap
+                            display='block'
+                            sx={{ color: 'var(--text-tertiary)' }}
+                          >
+                            {entry.result.url}
+                          </Typography>
+                        )
+                      }
+                    />
+                  </ListItemButton>
+                );
+              })}
+            </List>
+          ) : (
+            <Box
+              sx={{
+                minHeight: 180,
+                px: 2.5,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: 'var(--text-tertiary)',
+                textAlign: 'center',
+              }}
+            >
+              <Typography variant='body2'>
+                支持按站点名、URL、描述、备注或分组名多词搜索（共 {sites.length} 个站点、
+                {groups.length} 个分组）
+              </Typography>
+            </Box>
+          )
+        ) : isFallbackExternal ? (
+          <List dense sx={{ py: 1 }}>
+            <Typography
+              variant='caption'
+              sx={{ px: 2, py: 0.5, display: 'block', color: 'var(--text-tertiary)' }}
+            >
+              站内未找到「{trimmedQuery}」，按 Enter 直接站外搜索：
             </Typography>
-          </Box>
-        ) : results.length === 0 ? (
-          <Box
-            sx={{
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              py: 5,
-              px: 3,
-              textAlign: 'center',
-            }}
-          >
-            <SearchOffIcon sx={{ fontSize: 40, color: 'var(--text-tertiary)', mb: 1 }} />
-            <Typography variant='body2' sx={{ color: 'var(--text-secondary)', fontWeight: 500 }}>
-              未找到「{query}」相关内容
-            </Typography>
-            <Typography variant='caption' sx={{ color: 'var(--text-tertiary)', mt: 0.5 }}>
-              可切换到右侧地球图标使用 {selectedEngine.name} 站外搜索
-            </Typography>
-          </Box>
+            <ListItemButton
+              selected={selectedIndex === 0}
+              onClick={handleExternalSearch}
+              sx={{
+                mx: 1,
+                my: 0.5,
+                borderRadius: 'var(--radius-md)',
+                '&.Mui-selected': {
+                  bgcolor: 'var(--color-accent-dim)',
+                  '&:hover': { bgcolor: 'var(--color-accent-dim)' },
+                },
+              }}
+            >
+              <ListItemIcon sx={{ minWidth: 36 }}>
+                <Box
+                  sx={{
+                    width: 28,
+                    height: 28,
+                    borderRadius: '7px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    bgcolor: 'var(--color-accent)',
+                    color: 'var(--text-on-accent)',
+                  }}
+                >
+                  <TravelExploreIcon sx={{ fontSize: 16 }} />
+                </Box>
+              </ListItemIcon>
+              <ListItemText
+                primary={
+                  <Typography
+                    variant='body2'
+                    sx={{ fontWeight: 600, color: 'var(--text-primary)' }}
+                  >
+                    {isUrl(trimmedQuery)
+                      ? `直接访问 ${normalizeUrl(trimmedQuery)}`
+                      : `使用 ${selectedEngine.name} 搜索「${trimmedQuery}」`}
+                  </Typography>
+                }
+                secondary={
+                  <Typography variant='caption' sx={{ color: 'var(--text-tertiary)' }}>
+                    新标签页打开 · 也可切换右侧地球图标更换搜索引擎
+                  </Typography>
+                }
+              />
+              <OpenInNewIcon sx={{ fontSize: 16, color: 'var(--text-tertiary)' }} />
+            </ListItemButton>
+          </List>
         ) : (
           <List dense sx={{ py: 0.5 }}>
             {results.map((result, index) => {
@@ -482,7 +732,7 @@ export default function SearchDialog({
         }}
       >
         <span>↑↓ 选择 · Enter 打开 · Esc 关闭</span>
-        {mode === 'internal' && query.trim() && <span>共 {results.length} 条结果</span>}
+        {mode === 'internal' && trimmedQuery && <span>共 {results.length} 条结果</span>}
       </Box>
     </Dialog>
   );

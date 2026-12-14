@@ -15,7 +15,7 @@ import {
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import VisibilityOffIcon from '@mui/icons-material/VisibilityOff';
-import ThemeToggle from './ThemeToggle';
+import ThemeToggle, { type ThemePreference } from './ThemeToggle';
 
 interface LoginFormProps {
   onLogin: (username: string, password: string, rememberMe: boolean) => void;
@@ -26,6 +26,7 @@ interface LoginFormProps {
   loading?: boolean;
   error?: string | null;
   darkMode?: boolean;
+  themePreference?: ThemePreference;
   onToggleTheme?: () => void;
 }
 
@@ -36,6 +37,7 @@ const LoginForm: React.FC<LoginFormProps> = ({
   loading = false,
   error = null,
   darkMode,
+  themePreference,
   onToggleTheme,
 }) => {
   const [username, setUsername] = useState('');
@@ -74,7 +76,11 @@ const LoginForm: React.FC<LoginFormProps> = ({
       >
         {onToggleTheme && typeof darkMode === 'boolean' && (
           <Box sx={{ position: 'absolute', top: 14, right: 14 }}>
-            <ThemeToggle darkMode={darkMode} onToggle={onToggleTheme} />
+            <ThemeToggle
+              darkMode={darkMode}
+              themePreference={themePreference}
+              onToggle={onToggleTheme}
+            />
           </Box>
         )}
         <Box

@@ -15,9 +15,12 @@ import EmptyState from './components/EmptyState';
 import SearchDialog from './components/SearchDialog';
 import { sanitizeCSS, isSecureUrl, extractDomain } from './utils/url';
 import { SearchResultItem } from './utils/search';
-import { useAuth } from './hooks/useAuth';
+import { useAuth, type BootstrapPayload } from './hooks/useAuth';
 import { useData } from './hooks/useData';
 import { useSearchShortcut } from './hooks/useSearchShortcut';
+import { readLastScope, readSnapshot, writeSnapshot } from './utils/cache';
+import { getRecentSiteIds } from './utils/recent';
+import type { ThemePreference } from './components/ThemeToggle';
 import AppLayout from './components/Layout/AppLayout';
 import Sidebar from './components/Layout/Sidebar';
 import TopBar from './components/Layout/TopBar';
@@ -73,6 +76,9 @@ import {
 } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import AutoFixHighIcon from '@mui/icons-material/AutoFixHigh';
+import UnfoldLessIcon from '@mui/icons-material/UnfoldLess';
+import UnfoldMoreIcon from '@mui/icons-material/UnfoldMore';
+import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
 
 // 根据环境选择使用真实API还是模拟API
 const isDevEnvironment = import.meta.env.DEV;
@@ -112,28 +118,64 @@ const DEFAULT_CONFIGS = {
   'site.compactMode': 'false',
   'site.lazyLoadImages': 'false',
   'site.imageCache': 'false',
+  // 外观增强：主题色板 / 隐藏顶部欢迎区
+  'site.themePreset': 'terracotta',
+  'site.hideHero': 'false',
 };
 
+function readInitialSwrSnapshot() {
+  const scope = readLastScope();
+  return scope ? readSnapshot(scope) : null;
+}
+
 function App() {
-  // ========== 主题 ==========
-  const [darkMode, setDarkMode] = useState(() => {
-    const savedTheme = localStorage.getItem('theme');
-    if (savedTheme) return savedTheme === 'dark';
-    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const [initialSnapshot] = useState(() => readInitialSwrSnapshot());
+
+  // ========== 主题（三态：跟随系统 / 浅色 / 深色） ==========
+  const [themePreference, setThemePreference] = useState<ThemePreference>(() => {
+    try {
+      const saved = localStorage.getItem('theme');
+      if (saved === 'dark' || saved === 'light' || saved === 'system') return saved;
+    } catch {
+      // 忽略存储不可用
+    }
+    return 'system';
   });
+
+  const [systemPrefersDark, setSystemPrefersDark] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : true
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const darkMode = themePreference === 'system' ? systemPrefersDark : themePreference === 'dark';
 
   const theme = useMemo(() => createAppTheme(darkMode), [darkMode]);
 
   const toggleTheme = useCallback(() => {
-    setDarkMode((prev) => {
-      const next = !prev;
+    setThemePreference((prev) => {
+      const next: ThemePreference =
+        prev === 'system' ? 'light' : prev === 'light' ? 'dark' : 'system';
       try {
-        localStorage.setItem('theme', next ? 'dark' : 'light');
+        localStorage.setItem('theme', next);
       } catch {
         // 忽略隐私模式存储限制
       }
       return next;
     });
+  }, []);
+
+  // ========== 最近访问记录（供 ⌘K 空态快速直达） ==========
+  const [recentSiteIds, setRecentSiteIds] = useState<number[]>(() => getRecentSiteIds());
+
+  const handleSiteVisit = useCallback((siteId: number) => {
+    setRecentSiteIds((prev) => [siteId, ...prev.filter((id) => id !== siteId)].slice(0, 8));
   }, []);
 
   // ========== 本地收藏（置顶） ==========
@@ -197,11 +239,13 @@ function App() {
   // ========== 全局搜索 Command Palette（⌘K / Ctrl+K / /） ==========
   const [openSearch, setOpenSearch] = useState(false);
 
-  // ========== 错误提示 ==========
+  // ========== 错误提示与轻提示 ==========
   const [snackbarOpen, setSnackbarOpen] = useState(false);
   const [snackbarMessage, setSnackbarMessage] = useState('');
   const [importResultOpen, setImportResultOpen] = useState(false);
   const [importResultMessage, setImportResultMessage] = useState('');
+  const [toastMessage, setToastMessage] = useState('');
+  const [toastOpen, setToastOpen] = useState(false);
 
   const handleError = useCallback((errorMessage: string) => {
     setSnackbarMessage(errorMessage);
@@ -209,12 +253,18 @@ function App() {
     console.error(errorMessage);
   }, []);
 
+  const handleCopyUrl = useCallback(() => {
+    setToastMessage('已复制站点链接');
+    setToastOpen(true);
+  }, []);
+
   const handleCloseSnackbar = () => setSnackbarOpen(false);
 
-  // ========== 数据层 ==========
+  // ========== 数据层（带 SWR 快照首帧直出） ==========
   const {
     groups,
     setGroups,
+    hydrateGroups,
     loading,
     fetchData,
     handleSiteUpdate,
@@ -226,7 +276,43 @@ function App() {
     handleCreateSite,
     handleExportData,
     handleImportData,
-  } = useData({ api, onError: handleError });
+  } = useData({
+    api,
+    onError: handleError,
+    initialGroups: initialSnapshot?.groups ?? null,
+  });
+
+  // ========== 配置（支持设置弹窗实时预览） ==========
+  const [configs, setConfigs] = useState<Record<string, string>>(() =>
+    initialSnapshot?.configs ? { ...DEFAULT_CONFIGS, ...initialSnapshot.configs } : DEFAULT_CONFIGS
+  );
+  const [previewConfigs, setPreviewConfigs] = useState<Record<string, string> | null>(null);
+  const effectiveConfigs = previewConfigs ?? configs;
+
+  const fetchConfigs = useCallback(async () => {
+    try {
+      const configsData = await api.getConfigs();
+      setConfigs({ ...DEFAULT_CONFIGS, ...configsData });
+    } catch {
+      // 使用默认配置
+    }
+  }, []);
+
+  const handleBootstrapData = useCallback(
+    ({ groups: bootGroups, configs: bootConfigs, scope }: BootstrapPayload) => {
+      if (bootGroups) {
+        hydrateGroups(bootGroups);
+      }
+      const mergedConfigs = bootConfigs ? { ...DEFAULT_CONFIGS, ...bootConfigs } : null;
+      if (mergedConfigs) {
+        setConfigs(mergedConfigs);
+      }
+      if (bootGroups && mergedConfigs) {
+        writeSnapshot(scope, bootGroups, mergedConfigs);
+      }
+    },
+    [hydrateGroups]
+  );
 
   // ========== 认证层 ==========
   const {
@@ -244,13 +330,22 @@ function App() {
     handleLogout,
   } = useAuth({
     api,
+    onBootstrapData: handleBootstrapData,
     onLoginSuccess: async () => {
-      await Promise.all([fetchData(), fetchConfigs()]);
+      await Promise.all([fetchData({ silent: true }), fetchConfigs()]);
     },
     onLogout: async () => {
-      await Promise.all([fetchData(), fetchConfigs()]);
+      await Promise.all([fetchData({ silent: true }), fetchConfigs()]);
     },
   });
+
+  // 数据或配置更新时同步刷新本地 SWR 快照（仅在已进入内容页后写入）
+  useEffect(() => {
+    if (isAuthChecking || (isAuthRequired && !isAuthenticated)) return;
+    if (groups.length === 0 && loading) return;
+    const scope = isAuthenticated ? 'admin' : 'guest';
+    writeSnapshot(scope, groups, configs);
+  }, [groups, configs, isAuthChecking, isAuthRequired, isAuthenticated, loading]);
 
   // ========== 排序与视图 ==========
   const [sortMode, setSortMode] = useState<SortMode>(SortMode.None);
@@ -258,9 +353,31 @@ function App() {
   const [activeGroupId, setActiveGroupId] = useState<number | null>(null);
   const [isFavoritesView, setIsFavoritesView] = useState(false);
 
-  // 选中分组的“自动展开”信号：每次点击侧栏分组/搜索结果时携带新时间戳，
-  // 对应 GroupCard 收到后自动展开（即使该组此前被折叠）
+  // 选中分组的“自动展开”信号与全局一键全部折叠/展开信号
   const [expandSignal, setExpandSignal] = useState<{ id: number; n: number } | null>(null);
+  const [allCollapsed, setAllCollapsed] = useState(false);
+  const [collapseAllSignal, setCollapseAllSignal] = useState<{
+    collapsed: boolean;
+    n: number;
+  } | null>(null);
+
+  const handleToggleCollapseAll = useCallback(() => {
+    setAllCollapsed((prev) => {
+      const next = !prev;
+      setCollapseAllSignal({ collapsed: next, n: Date.now() });
+      return next;
+    });
+  }, []);
+
+  // 回到顶部悬浮按钮显隐（被动滚动监听，零主线程阻塞）
+  const [showBackToTop, setShowBackToTop] = useState(false);
+  useEffect(() => {
+    const onScroll = () => {
+      setShowBackToTop(window.scrollY > 420);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   // 虚拟化分组列表的滚动句柄：全部视图下侧栏/搜索跳转需按 index 滚动
   //（目标分组元素可能尚未挂载，getElementById + scrollIntoView 会失效）
@@ -397,22 +514,10 @@ function App() {
     [fetchData, groups, handleError, setGroups]
   );
 
-  // ========== 配置 ==========
-  const [configs, setConfigs] = useState<Record<string, string>>(DEFAULT_CONFIGS);
-
-  const fetchConfigs = useCallback(async () => {
-    try {
-      const configsData = await api.getConfigs();
-      setConfigs({ ...DEFAULT_CONFIGS, ...configsData });
-    } catch {
-      // 使用默认配置
-    }
-  }, []);
-
   // 搜索框总开关 + 访客开关（侧栏入口、TopBar 按钮、⌘K 快捷键统一复用）
   const showSearchBox =
-    configs['site.searchBoxEnabled'] !== 'false' &&
-    (isAuthenticated || configs['site.searchBoxGuestEnabled'] !== 'false');
+    effectiveConfigs['site.searchBoxEnabled'] !== 'false' &&
+    (isAuthenticated || effectiveConfigs['site.searchBoxGuestEnabled'] !== 'false');
 
   const handleOpenSearch = useCallback(() => {
     if (showSearchBox) {
@@ -575,6 +680,7 @@ function App() {
       <GroupCard
         group={group}
         expandSignal={expandSignal}
+        collapseAllSignal={collapseAllSignal}
         sortMode={sortMode === SortMode.None ? 'None' : 'SiteSort'}
         currentSortingGroupId={currentSortingGroupId}
         viewMode={viewMode}
@@ -585,7 +691,7 @@ function App() {
         onAddSite={handleOpenAddSite}
         onUpdateGroup={handleGroupUpdate}
         onDeleteGroup={handleGroupDelete}
-        configs={configs}
+        configs={effectiveConfigs}
         groups={groups}
         onMoveGroup={handleMoveGroup}
         enableGroupDrag={
@@ -594,10 +700,13 @@ function App() {
         isGroupOrderUpdating={isGroupOrderUpdating}
         favoriteIds={favoriteIds}
         onToggleFavorite={toggleFavorite}
+        onCopyUrl={handleCopyUrl}
+        onSiteVisit={handleSiteVisit}
       />
     ),
     [
       expandSignal,
+      collapseAllSignal,
       sortMode,
       currentSortingGroupId,
       viewMode,
@@ -608,13 +717,15 @@ function App() {
       handleOpenAddSite,
       handleGroupUpdate,
       handleGroupDelete,
-      configs,
+      effectiveConfigs,
       groups,
       handleMoveGroup,
       activeGroupId,
       isGroupOrderUpdating,
       favoriteIds,
       toggleFavorite,
+      handleCopyUrl,
+      handleSiteVisit,
     ]
   );
 
@@ -723,13 +834,15 @@ function App() {
     setCurrentSortingGroupId(null);
   }, []);
 
-  const siteTitle = configs['site.title'] || '导航站';
-  const customCss = configs['site.customCss'] || '';
-  const cardAnimation = configs['site.cardAnimation'];
-  const smoothScroll = configs['site.smoothScroll'];
-  const reduceMotion = configs['site.reduceMotion'];
-  const compactMode = configs['site.compactMode'];
-  const glassEffect = configs['site.glassEffect'];
+  const siteTitle = effectiveConfigs['site.title'] || '导航站';
+  const customCss = effectiveConfigs['site.customCss'] || '';
+  const cardAnimation = effectiveConfigs['site.cardAnimation'];
+  const smoothScroll = effectiveConfigs['site.smoothScroll'];
+  const reduceMotion = effectiveConfigs['site.reduceMotion'];
+  const compactMode = effectiveConfigs['site.compactMode'];
+  const glassEffect = effectiveConfigs['site.glassEffect'];
+  const themePreset = effectiveConfigs['site.themePreset'] || 'terracotta';
+  const hideHero = effectiveConfigs['site.hideHero'] === 'true';
 
   useEffect(() => {
     document.title = siteTitle;
@@ -749,7 +862,7 @@ function App() {
     };
   }, [customCss]);
 
-  // 把开关型配置同步到 <html> 的 data-* 属性：关闭时删除属性 → CSS 选择器不命中，零开销
+  // 把开关型配置和主题色板同步到 <html> 的 data-* 属性：纯 CSS 变量生效，零 React 重渲染
   useEffect(() => {
     const html = document.documentElement;
     const syncAttr = (name: string, value: string | undefined) => {
@@ -760,7 +873,12 @@ function App() {
     syncAttr('smooth-scroll', smoothScroll);
     syncAttr('reduce-motion', reduceMotion);
     syncAttr('compact-mode', compactMode);
-  }, [cardAnimation, smoothScroll, reduceMotion, compactMode]);
+    if (themePreset && themePreset !== 'terracotta') {
+      html.setAttribute('data-theme', themePreset);
+    } else {
+      html.removeAttribute('data-theme');
+    }
+  }, [cardAnimation, smoothScroll, reduceMotion, compactMode, themePreset]);
 
   useEffect(() => {
     const html = document.documentElement;
@@ -858,6 +976,7 @@ function App() {
             loading={loginLoading}
             error={loginError}
             darkMode={darkMode}
+            themePreference={themePreference}
             onToggleTheme={toggleTheme}
           />
         </Box>
@@ -944,15 +1063,37 @@ function App() {
         </Alert>
       </Snackbar>
 
+      {/* 轻提示 Snackbar（复制链接等） */}
+      <Snackbar
+        open={toastOpen}
+        autoHideDuration={2000}
+        onClose={() => setToastOpen(false)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+      >
+        <Alert
+          severity='success'
+          variant='filled'
+          sx={{
+            bgcolor: 'var(--color-elevated)',
+            color: 'var(--text-primary)',
+            border: '1px solid var(--color-border-strong)',
+            '& .MuiAlert-icon': { color: 'var(--color-success)' },
+          }}
+        >
+          {toastMessage}
+        </Alert>
+      </Snackbar>
+
       <AppLayout
         backgroundImage={
-          configs['site.backgroundImage'] && isSecureUrl(configs['site.backgroundImage'])
-            ? configs['site.backgroundImage']
+          effectiveConfigs['site.backgroundImage'] &&
+          isSecureUrl(effectiveConfigs['site.backgroundImage'])
+            ? effectiveConfigs['site.backgroundImage']
             : undefined
         }
-        backgroundOpacity={configs['site.backgroundOpacity']}
-        backgroundBlur={configs['site.backgroundBlur'] === 'true'} // 背景虚化（个性化设置 → 动态效果）
-        particles={configs['site.particlesEnabled'] === 'true'} // 粒子背景（同开关；reduce-motion 时组件内自动降为单帧）
+        backgroundOpacity={effectiveConfigs['site.backgroundOpacity']}
+        backgroundBlur={effectiveConfigs['site.backgroundBlur'] === 'true'}
+        particles={effectiveConfigs['site.particlesEnabled'] === 'true'}
         sidebar={
           <Sidebar
             groups={groups}
@@ -962,7 +1103,7 @@ function App() {
             isAuthenticated={isAuthenticated}
             viewMode={isAuthenticated ? 'authenticated' : 'readonly'}
             isGuestMode={isGuestMode}
-            configs={configs}
+            configs={effectiveConfigs}
             onGroupClick={handleSidebarGroupClick}
             onAddGroup={handleOpenAddGroup}
             onOpenSettings={() => setOpenEnhancedSettings(true)}
@@ -974,9 +1115,10 @@ function App() {
         }
         topBar={
           <TopBar
-            title={configs['site.name'] ?? ''}
+            title={effectiveConfigs['site.name'] ?? ''}
             viewLabel={currentViewLabel}
             darkMode={darkMode}
+            themePreference={themePreference}
             isAuthenticated={isAuthenticated}
             isGuestMode={isGuestMode}
             showSearchButton={showSearchBox}
@@ -1003,52 +1145,116 @@ function App() {
             zIndex: 2,
           }}
         >
-          <Box sx={{ mb: { xs: 2.5, md: 3.5 }, maxWidth: 680 }}>
-            <Typography
-              component='p'
+          {!hideHero ? (
+            <Box
               sx={{
-                color: 'var(--color-accent)',
-                fontSize: '11px',
-                fontWeight: 700,
-                letterSpacing: '0.14em',
-                textTransform: 'uppercase',
-                mb: 0.75,
+                mb: { xs: 2.5, md: 3.5 },
+                display: 'flex',
+                alignItems: 'flex-end',
+                justifyContent: 'space-between',
+                gap: 2,
+                flexWrap: 'wrap',
               }}
             >
-              {isFavoritesView ? 'Favorites' : activeGroupId === null ? 'Directory' : 'Collection'}
-            </Typography>
-            <Typography
-              component='h1'
-              sx={{
-                color: 'var(--text-primary)',
-                fontFamily: 'var(--font-heading)',
-                fontSize: { xs: '1.5rem', md: '2rem' },
-                fontWeight: 720,
-                lineHeight: 1.18,
-                letterSpacing: '-0.03em',
-              }}
-            >
-              {isFavoritesView
-                ? '我的收藏'
-                : activeGroupId === null
-                  ? configs['site.name'] || '你的数字工作台'
-                  : currentViewLabel}
-            </Typography>
-            <Typography
-              sx={{
-                mt: 0.75,
-                color: 'var(--text-secondary)',
-                fontSize: { xs: '13px', md: '14px' },
-                lineHeight: 1.65,
-              }}
-            >
-              {isFavoritesView
-                ? `共收藏 ${favoriteSites.length} 个常用站点（保存在当前浏览器本地）。`
-                : activeGroupId === null
-                  ? `共 ${groups.length} 个分组、${allSites.length} 个网站，按 ⌘K 或 / 可随时快速直达。`
-                  : '浏览这个分组中的全部站点，或从侧栏切换到其他目录。'}
-            </Typography>
-          </Box>
+              <Box sx={{ maxWidth: 680 }}>
+                <Typography
+                  component='p'
+                  sx={{
+                    color: 'var(--color-accent)',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    letterSpacing: '0.14em',
+                    textTransform: 'uppercase',
+                    mb: 0.75,
+                  }}
+                >
+                  {isFavoritesView
+                    ? 'Favorites'
+                    : activeGroupId === null
+                      ? 'Directory'
+                      : 'Collection'}
+                </Typography>
+                <Typography
+                  component='h1'
+                  sx={{
+                    color: 'var(--text-primary)',
+                    fontFamily: 'var(--font-heading)',
+                    fontSize: { xs: '1.5rem', md: '2rem' },
+                    fontWeight: 720,
+                    lineHeight: 1.18,
+                    letterSpacing: '-0.03em',
+                  }}
+                >
+                  {isFavoritesView
+                    ? '我的收藏'
+                    : activeGroupId === null
+                      ? effectiveConfigs['site.name'] || '你的数字工作台'
+                      : currentViewLabel}
+                </Typography>
+                <Typography
+                  sx={{
+                    mt: 0.75,
+                    color: 'var(--text-secondary)',
+                    fontSize: { xs: '13px', md: '14px' },
+                    lineHeight: 1.65,
+                  }}
+                >
+                  {isFavoritesView
+                    ? `共收藏 ${favoriteSites.length} 个常用站点（保存在当前浏览器本地）。`
+                    : activeGroupId === null
+                      ? `共 ${groups.length} 个分组、${allSites.length} 个网站，按 ⌘K 或 / 可随时快速直达。`
+                      : '浏览这个分组中的全部站点，或从侧栏切换到其他目录。'}
+                </Typography>
+              </Box>
+
+              {!isFavoritesView && activeGroupId === null && groups.length > 1 && (
+                <Button
+                  size='small'
+                  variant='outlined'
+                  onClick={handleToggleCollapseAll}
+                  startIcon={
+                    allCollapsed ? (
+                      <UnfoldMoreIcon fontSize='small' />
+                    ) : (
+                      <UnfoldLessIcon fontSize='small' />
+                    )
+                  }
+                  sx={{
+                    borderColor: 'var(--color-border)',
+                    color: 'var(--text-secondary)',
+                    '&:hover': {
+                      borderColor: 'var(--color-border-strong)',
+                      bgcolor: 'var(--color-card-hover)',
+                    },
+                  }}
+                >
+                  {allCollapsed ? '全部展开' : '全部折叠'}
+                </Button>
+              )}
+            </Box>
+          ) : (
+            !isFavoritesView &&
+            activeGroupId === null &&
+            groups.length > 1 && (
+              <Box sx={{ display: 'flex', justifyContent: 'flex-end', mb: 1.5 }}>
+                <Button
+                  size='small'
+                  variant='text'
+                  onClick={handleToggleCollapseAll}
+                  startIcon={
+                    allCollapsed ? (
+                      <UnfoldMoreIcon fontSize='small' />
+                    ) : (
+                      <UnfoldLessIcon fontSize='small' />
+                    )
+                  }
+                  sx={{ color: 'var(--text-secondary)' }}
+                >
+                  {allCollapsed ? '全部展开' : '全部折叠'}
+                </Button>
+              </Box>
+            )
+          )}
 
           {/* 排序模式工具栏 */}
           {sortMode !== SortMode.None && (
@@ -1120,13 +1326,15 @@ function App() {
                     onDelete={handleSiteDelete}
                     isEditMode={false}
                     viewMode={viewMode}
-                    iconApi={configs['site.iconApi']}
+                    iconApi={effectiveConfigs['site.iconApi']}
                     groups={groups}
                     onMoveGroup={handleMoveGroup}
                     isFavorite={true}
                     onToggleFavorite={toggleFavorite}
-                    lazyLoadImages={configs['site.lazyLoadImages'] === 'true'}
-                    imageCache={configs['site.imageCache'] === 'true'}
+                    onCopyUrl={handleCopyUrl}
+                    onSiteVisit={handleSiteVisit}
+                    lazyLoadImages={effectiveConfigs['site.lazyLoadImages'] === 'true'}
+                    imageCache={effectiveConfigs['site.imageCache'] === 'true'}
                   />
                 </Box>
               ))}
@@ -1152,7 +1360,11 @@ function App() {
                   >
                     <Stack spacing={2.5}>
                       {groups.map((group) => (
-                        <Box key={`group-${group.id}`} id={`group-${group.id}`}>
+                        <Box
+                          key={`group-${group.id}`}
+                          id={`group-${group.id}`}
+                          className='group-card-lazy'
+                        >
                           {renderGroupCard(group)}
                         </Box>
                       ))}
@@ -1172,27 +1384,7 @@ function App() {
                   {(activeGroupId ? groups.filter((g) => g.id === activeGroupId) : groups).map(
                     (group) => (
                       <Box key={`group-${group.id}`} id={`group-${group.id}`}>
-                        <GroupCard
-                          group={group}
-                          expandSignal={expandSignal}
-                          sortMode={sortMode === SortMode.None ? 'None' : 'SiteSort'}
-                          currentSortingGroupId={currentSortingGroupId}
-                          viewMode={viewMode}
-                          onUpdate={handleSiteUpdate}
-                          onDelete={handleSiteDelete}
-                          onSaveSiteOrder={handleSaveSiteOrder}
-                          onStartSiteSort={startSiteSort}
-                          onAddSite={handleOpenAddSite}
-                          onUpdateGroup={handleGroupUpdate}
-                          onDeleteGroup={handleGroupDelete}
-                          configs={configs}
-                          groups={groups}
-                          onMoveGroup={handleMoveGroup}
-                          enableGroupDrag={false}
-                          isGroupOrderUpdating={isGroupOrderUpdating}
-                          favoriteIds={favoriteIds}
-                          onToggleFavorite={toggleFavorite}
-                        />
+                        {renderGroupCard(group)}
                       </Box>
                     )
                   )}
@@ -1496,7 +1688,10 @@ function App() {
             onClose={() => setOpenSearch(false)}
             groups={groups}
             sites={allSites}
+            recentSiteIds={recentSiteIds}
+            favoriteIds={favoriteIds}
             onInternalResultClick={handleSearchResultClick}
+            onSiteVisit={handleSiteVisit}
           />
 
           {/* 低频管理对话框：按需懒加载 + 仅打开时挂载，零首屏/空闲负担 */}
@@ -1534,8 +1729,12 @@ function App() {
             {openEnhancedSettings && (
               <EnhancedSettings
                 open={openEnhancedSettings}
-                onClose={() => setOpenEnhancedSettings(false)}
+                onClose={() => {
+                  setPreviewConfigs(null);
+                  setOpenEnhancedSettings(false);
+                }}
                 configs={configs}
+                onPreviewConfigs={setPreviewConfigs}
                 onSaveConfig={async (key, value) => {
                   await api.setConfig(key, value);
                   setConfigs((prev) => ({ ...prev, [key]: value }));
@@ -1553,6 +1752,34 @@ function App() {
           </Suspense>
         </Container>
       </AppLayout>
+
+      {/* 长页面回到顶部悬浮按钮（滚动超出一屏才出现） */}
+      {showBackToTop && (
+        <IconButton
+          aria-label='回到顶部'
+          title='回到顶部'
+          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          sx={{
+            position: 'fixed',
+            right: { xs: 16, md: 24 },
+            bottom: { xs: 20, md: 28 },
+            zIndex: 1050,
+            width: 40,
+            height: 40,
+            bgcolor: 'var(--color-elevated)',
+            color: 'var(--text-primary)',
+            border: '1px solid var(--color-border-strong)',
+            boxShadow: 'var(--shadow-md)',
+            '&:hover': {
+              bgcolor: 'var(--color-accent)',
+              color: 'var(--text-on-accent)',
+              borderColor: 'var(--color-accent)',
+            },
+          }}
+        >
+          <KeyboardArrowUpIcon fontSize='small' />
+        </IconButton>
+      )}
       {/* 性能监控与调试日志浮层：懒加载，关闭时完全不进入首屏包 */}
       <Suspense fallback={null}>
         {(devOptions.fps || import.meta.env.VITE_SHOW_PERF === 'true') && <PerformanceMonitor />}

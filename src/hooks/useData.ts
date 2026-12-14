@@ -7,6 +7,8 @@ import { MockNavigationClient } from '../API/mock';
 interface UseDataOptions {
   api: NavigationClient | MockNavigationClient;
   onError: (message: string) => void;
+  /** SWR 本地快照初始数据（有值时首帧跳过骨架屏） */
+  initialGroups?: GroupWithSites[] | null;
 }
 
 interface FetchDataOptions {
@@ -14,11 +16,19 @@ interface FetchDataOptions {
   silent?: boolean;
 }
 
-export function useData({ api, onError }: UseDataOptions) {
-  const [groups, setGroups] = useState<GroupWithSites[]>([]);
-  const [loading, setLoading] = useState(true);
+export function useData({ api, onError, initialGroups }: UseDataOptions) {
+  const hasInitial = Array.isArray(initialGroups) && initialGroups.length > 0;
+  const [groups, setGroups] = useState<GroupWithSites[]>(initialGroups ?? []);
+  const [loading, setLoading] = useState(!hasInitial);
   const [error, setError] = useState<string | null>(null);
-  const hasDataRef = useRef(false);
+  const hasDataRef = useRef(hasInitial);
+
+  const hydrateGroups = useCallback((nextGroups: GroupWithSites[]) => {
+    hasDataRef.current = true;
+    setGroups(nextGroups);
+    setLoading(false);
+    setError(null);
+  }, []);
 
   const fetchData = useCallback(
     async (options?: FetchDataOptions) => {
@@ -246,6 +256,7 @@ export function useData({ api, onError }: UseDataOptions) {
   return {
     groups,
     setGroups,
+    hydrateGroups,
     loading,
     setLoading,
     error,

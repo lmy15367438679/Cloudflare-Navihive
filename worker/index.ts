@@ -514,6 +514,21 @@ export default {
             return cached;
           }
 
+          const cacheNegative = (message: string, status: number): Response => {
+            const negRes = new Response(message, {
+              status,
+              headers: {
+                'Content-Type': 'text/plain; charset=utf-8',
+                // 对失效/超时图标做 10 分钟边缘负缓存，防止每个访客都等待 5s 回源超时
+                'Cache-Control': 'public, max-age=600, s-maxage=600',
+                'Access-Control-Allow-Origin': '*',
+              },
+            });
+            const putNeg = cache.put(cacheKey, negRes.clone());
+            if (ctx) ctx.waitUntil(putNeg);
+            return negRes;
+          };
+
           try {
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), 5000);
@@ -521,31 +536,32 @@ export default {
             clearTimeout(timeoutId);
 
             if (!upstream.ok) {
-              return createResponse('图标获取失败', request, { status: 404 });
+              return cacheNegative('图标获取失败', 404);
             }
 
             const contentType = (
               (upstream.headers.get('Content-Type') || '').split(';')[0] ?? ''
             ).trim();
             if (!contentType.startsWith('image/')) {
-              return createResponse('非图片内容', request, { status: 415 });
+              return cacheNegative('非图片内容', 415);
             }
 
             const contentLen = upstream.headers.get('Content-Length');
             if (contentLen && parseInt(contentLen, 10) > 512 * 1024) {
-              return createResponse('图标过大', request, { status: 413 });
+              return cacheNegative('图标过大', 413);
             }
 
             const body = await upstream.arrayBuffer();
             if (body.byteLength > 512 * 1024) {
-              return createResponse('图标过大', request, { status: 413 });
+              return cacheNegative('图标过大', 413);
             }
 
             const response = new Response(body, {
               status: 200,
               headers: {
                 'Content-Type': contentType || 'image/png',
-                'Cache-Control': 'public, max-age=86400, s-maxage=604800',
+                'Cache-Control':
+                  'public, max-age=86400, s-maxage=604800, stale-while-revalidate=604800',
                 'Access-Control-Allow-Origin': '*',
                 // 防止外部 SVG 图标在同源打开时执行内嵌脚本（同源 XSS 防护）
                 'Content-Security-Policy':
@@ -566,7 +582,7 @@ export default {
             if (iconError instanceof Error && iconError.message === 'BLOCKED_HOST') {
               return createResponse('禁止访问的地址', request, { status: 403 });
             }
-            return createResponse('图标获取失败', request, { status: 404 });
+            return cacheNegative('图标获取失败', 404);
           }
         }
 
@@ -681,6 +697,66 @@ export default {
               { status: 400 }
             );
           }
+        }
+
+        // 首屏聚合初始化端点：单次 RTT 返回鉴权状态 + 公开/管理员分组站点 + 配置
+        if (path === 'bootstrap' && method === 'GET') {
+          const authEnabled = api.isAuthEnabled();
+          const guestAvailable = authEnabled && env.AUTH_REQUIRED_FOR_READ !== 'true';
+          let authenticated = false;
+
+          if (authEnabled) {
+            const token = extractAuthToken(request, true);
+            if (token) {
+              try {
+                const verifyResult = await api.verifyToken(token);
+                authenticated = verifyResult.valid;
+              } catch {
+                authenticated = false;
+              }
+            }
+          }
+
+          const canReadData = !authEnabled || authenticated || guestAvailable;
+          if (!canReadData) {
+            return createJsonResponse(
+              {
+                auth: { enabled: authEnabled, guestAvailable, authenticated },
+                groups: null,
+                configs: null,
+              },
+              request,
+              { headers: { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authorization' } }
+            );
+          }
+
+          try {
+            await api.initDB();
+          } catch (initError) {
+            log({
+              level: 'warn',
+              message: '数据库自动初始化失败',
+              path: url.pathname,
+              method,
+              details: initError instanceof Error ? initError.message : initError,
+            });
+          }
+
+          const isAdminView = !authEnabled || authenticated;
+          const [groups, configs] = await Promise.all([
+            api.getGroupsWithSites(!isAdminView),
+            api.getConfigs(!isAdminView),
+          ]);
+
+          return createJsonResponse(
+            {
+              auth: { enabled: authEnabled, guestAvailable, authenticated },
+              groups,
+              configs,
+            },
+            request,
+            { headers: readCacheHeaders(isAdminView) }
+          );
         }
 
         // 初始化数据库接口（显式触发时强制校验）

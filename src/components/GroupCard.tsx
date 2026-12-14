@@ -53,6 +53,8 @@ interface GroupCardProps {
   viewMode?: 'readonly' | 'edit'; // 访问模式
   /** 选中分组自动展开信号（id 命中时展开该分组） */
   expandSignal?: { id: number; n: number } | null;
+  /** 全局一键全部折叠/展开信号 */
+  collapseAllSignal?: { collapsed: boolean; n: number } | null;
   onUpdate: (updatedSite: Site) => void;
   onDelete: (siteId: number) => void;
   onSaveSiteOrder: (groupId: number, sites: Site[]) => void;
@@ -71,6 +73,10 @@ interface GroupCardProps {
   favoriteIds?: Set<number>;
   /** 切换收藏状态 */
   onToggleFavorite?: (siteId: number) => void;
+  /** 复制站点链接回调 */
+  onCopyUrl?: (url: string) => void;
+  /** 访问站点回调（更新最近访问列表） */
+  onSiteVisit?: (siteId: number) => void;
 }
 
 const GroupCard = memo(function GroupCard({
@@ -79,6 +85,7 @@ const GroupCard = memo(function GroupCard({
   currentSortingGroupId,
   viewMode = 'edit', // 默认为编辑模式
   expandSignal,
+  collapseAllSignal,
   onUpdate,
   onDelete,
   onSaveSiteOrder,
@@ -93,6 +100,8 @@ const GroupCard = memo(function GroupCard({
   isGroupOrderUpdating = false,
   favoriteIds,
   onToggleFavorite,
+  onCopyUrl,
+  onSiteVisit,
 }: GroupCardProps) {
   const groupSortableId = `group-${group.id}`;
   const {
@@ -150,6 +159,13 @@ const GroupCard = memo(function GroupCard({
       setIsCollapsed(false);
     }
   }, [expandSignal, group.id]);
+
+  // 响应全局「全部折叠 / 全部展开」信号
+  useEffect(() => {
+    if (collapseAllSignal) {
+      setIsCollapsed(collapseAllSignal.collapsed);
+    }
+  }, [collapseAllSignal]);
 
   // 配置传感器，支持鼠标、触摸和键盘操作
   const sensors = useSensors(
@@ -290,6 +306,8 @@ const GroupCard = memo(function GroupCard({
                       onMoveGroup={onMoveGroup}
                       isFavorite={favoriteIds?.has(site.id as number) ?? false}
                       onToggleFavorite={onToggleFavorite}
+                      onCopyUrl={onCopyUrl}
+                      onSiteVisit={onSiteVisit}
                       lazyLoadImages={configs?.['site.lazyLoadImages'] === 'true'} // 懒加载开关（性能优化）
                       imageCache={configs?.['site.imageCache'] === 'true'} // 图标本地缓存开关（性能优化）
                     />
@@ -339,6 +357,8 @@ const GroupCard = memo(function GroupCard({
               onMoveGroup={onMoveGroup}
               isFavorite={favoriteIds?.has(site.id as number) ?? false}
               onToggleFavorite={onToggleFavorite}
+              onCopyUrl={onCopyUrl}
+              onSiteVisit={onSiteVisit}
               lazyLoadImages={configs?.['site.lazyLoadImages'] === 'true'} // 懒加载开关（性能优化）
               imageCache={configs?.['site.imageCache'] === 'true'} // 图标本地缓存开关（性能优化）
             />

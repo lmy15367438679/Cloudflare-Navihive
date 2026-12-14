@@ -2,10 +2,12 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* ===== 全局排版基准 ===== */
+/* ===== 全局排版基准与防布局抖动 ===== */
 html {
   font-family: var(--font-body);
   text-rendering: optimizeLegibility;
+  /* 永久预留滚动条槽位：打开 Dialog / Menu / Drawer 锁滚动时零横向位移（CLS = 0） */
+  scrollbar-gutter: stable;
 }
 
 body {
@@ -14,7 +16,6 @@ body {
   -moz-osx-font-smoothing: grayscale;
   background-color: var(--color-canvas);
   background-image: radial-gradient(circle at 50% -20%, var(--color-accent-dim), transparent 42%);
-  background-attachment: fixed;
 }
 
 /* 长单词/URL 换行，避免横向溢出破坏布局 */

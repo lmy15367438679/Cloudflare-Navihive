@@ -100,6 +100,152 @@ export const tokens = {
   },
 } as const;
 
+export type ThemePresetKey = 'terracotta' | 'indigo' | 'forest' | 'graphite' | 'plum';
+
+export interface ThemePreset {
+  key: ThemePresetKey;
+  name: string;
+  description: string;
+  dark: {
+    accent: string;
+    accentHover: string;
+    accentDim: string;
+    accentMuted: string;
+    onAccent: string;
+  };
+  light: {
+    accent: string;
+    accentHover: string;
+    accentDim: string;
+    accentMuted: string;
+    onAccent: string;
+  };
+}
+
+/**
+ * 5 套内置纯 CSS 变量主题预设：
+ * 切换时仅更新 <html data-theme="...">，零 React 重渲染、零 Emotion 样式重建。
+ */
+export const THEME_PRESETS: readonly ThemePreset[] = [
+  {
+    key: 'terracotta',
+    name: '暖墨陶土',
+    description: '默认暖调纸感',
+    dark: {
+      accent: '#E29A70',
+      accentHover: '#EAA983',
+      accentDim: 'rgba(226, 154, 112, 0.13)',
+      accentMuted: 'rgba(226, 154, 112, 0.34)',
+      onAccent: '#25150E',
+    },
+    light: {
+      accent: '#9A4F2E',
+      accentHover: '#7E3E24',
+      accentDim: 'rgba(154, 79, 46, 0.1)',
+      accentMuted: 'rgba(154, 79, 46, 0.3)',
+      onAccent: '#FFFFFF',
+    },
+  },
+  {
+    key: 'indigo',
+    name: '午夜靛蓝',
+    description: '冷静科技感',
+    dark: {
+      accent: '#818CF8',
+      accentHover: '#A5B4FC',
+      accentDim: 'rgba(129, 140, 248, 0.15)',
+      accentMuted: 'rgba(129, 140, 248, 0.36)',
+      onAccent: '#11132B',
+    },
+    light: {
+      accent: '#4F46E5',
+      accentHover: '#4338CA',
+      accentDim: 'rgba(79, 70, 229, 0.1)',
+      accentMuted: 'rgba(79, 70, 229, 0.28)',
+      onAccent: '#FFFFFF',
+    },
+  },
+  {
+    key: 'forest',
+    name: '松林青绿',
+    description: '舒缓护眼绿',
+    dark: {
+      accent: '#34D399',
+      accentHover: '#6EE7B7',
+      accentDim: 'rgba(52, 211, 153, 0.14)',
+      accentMuted: 'rgba(52, 211, 153, 0.34)',
+      onAccent: '#072219',
+    },
+    light: {
+      accent: '#059669',
+      accentHover: '#047857',
+      accentDim: 'rgba(5, 150, 105, 0.1)',
+      accentMuted: 'rgba(5, 150, 105, 0.28)',
+      onAccent: '#FFFFFF',
+    },
+  },
+  {
+    key: 'graphite',
+    name: '极简石墨',
+    description: '纯粹单色系',
+    dark: {
+      accent: '#E4E4E7',
+      accentHover: '#F4F4F5',
+      accentDim: 'rgba(228, 228, 231, 0.12)',
+      accentMuted: 'rgba(228, 228, 231, 0.3)',
+      onAccent: '#18181B',
+    },
+    light: {
+      accent: '#27272A',
+      accentHover: '#18181B',
+      accentDim: 'rgba(39, 39, 42, 0.08)',
+      accentMuted: 'rgba(39, 39, 42, 0.24)',
+      onAccent: '#FFFFFF',
+    },
+  },
+  {
+    key: 'plum',
+    name: '暮光紫韵',
+    description: '柔和优雅紫',
+    dark: {
+      accent: '#C084FC',
+      accentHover: '#D8B4FE',
+      accentDim: 'rgba(192, 132, 252, 0.15)',
+      accentMuted: 'rgba(192, 132, 252, 0.35)',
+      onAccent: '#220E35',
+    },
+    light: {
+      accent: '#7C3AED',
+      accentHover: '#6D28D9',
+      accentDim: 'rgba(124, 58, 237, 0.1)',
+      accentMuted: 'rgba(124, 58, 237, 0.28)',
+      onAccent: '#FFFFFF',
+    },
+  },
+] as const;
+
+const themePresetCss = THEME_PRESETS.filter((p) => p.key !== 'terracotta')
+  .map(
+    (p) => `
+html[data-theme='${p.key}'] {
+  --color-accent: ${p.dark.accent};
+  --color-accent-hover: ${p.dark.accentHover};
+  --color-accent-dim: ${p.dark.accentDim};
+  --color-accent-muted: ${p.dark.accentMuted};
+  --color-focus-ring: ${p.dark.accent};
+  --text-on-accent: ${p.dark.onAccent};
+}
+html.light[data-theme='${p.key}'] {
+  --color-accent: ${p.light.accent};
+  --color-accent-hover: ${p.light.accentHover};
+  --color-accent-dim: ${p.light.accentDim};
+  --color-accent-muted: ${p.light.accentMuted};
+  --color-focus-ring: ${p.light.accent};
+  --text-on-accent: ${p.light.onAccent};
+}`
+  )
+  .join('\n');
+
 export const cssVariables = `
 :root {
   color-scheme: dark;
@@ -181,4 +327,5 @@ export const cssVariables = `
   --shadow-md: ${tokens.light.shadowMd};
   --shadow-lg: ${tokens.light.shadowLg};
 }
+${themePresetCss}
 `;

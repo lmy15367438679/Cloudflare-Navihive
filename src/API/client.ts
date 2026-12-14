@@ -6,6 +6,7 @@ import {
   ImportResult,
   GroupWithSites,
   LinkCheckResult,
+  BootstrapResponse,
 } from './http';
 export class NavigationClient {
   private baseUrl: string;
@@ -116,6 +117,22 @@ export class NavigationClient {
     // 注意：不能在任意 response.ok 时把 this.isAuthenticated 置为 true，
     // 否则访客只读请求（200 OK）会误标为已认证。认证状态仅由 checkAuthStatus / login / logout 维护。
     return response.json();
+  }
+
+  // 首屏聚合初始化：单次 RTT 同时返回鉴权状态、分组站点与配置
+  async bootstrap(): Promise<BootstrapResponse> {
+    const response = await fetch(`${this.baseUrl}/bootstrap`, {
+      method: 'GET',
+      credentials: 'include',
+    });
+
+    if (!response.ok) {
+      throw new Error(`初始化请求失败: ${response.status}`);
+    }
+
+    const data = (await response.json()) as BootstrapResponse;
+    this.isAuthenticated = data.auth?.authenticated === true;
+    return data;
   }
 
   // 检查身份验证状态

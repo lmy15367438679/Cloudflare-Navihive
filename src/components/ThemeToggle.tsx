@@ -2,15 +2,37 @@
 import { IconButton, Tooltip } from '@mui/material';
 import LightModeIcon from '@mui/icons-material/LightMode';
 import DarkModeIcon from '@mui/icons-material/DarkMode';
+import BrightnessAutoIcon from '@mui/icons-material/BrightnessAuto';
+
+export type ThemePreference = 'system' | 'light' | 'dark';
 
 interface ThemeToggleProps {
   darkMode: boolean;
+  themePreference?: ThemePreference;
   onToggle: () => void;
 }
 
-export default function ThemeToggle({ darkMode, onToggle }: ThemeToggleProps) {
+export default function ThemeToggle({ darkMode, themePreference, onToggle }: ThemeToggleProps) {
+  const mode: ThemePreference = themePreference ?? (darkMode ? 'dark' : 'light');
+
+  const tooltipTitle =
+    mode === 'system'
+      ? `主题：跟随系统（当前${darkMode ? '深色' : '浅色'}，点击切浅色）`
+      : mode === 'light'
+        ? '主题：浅色模式（点击切深色）'
+        : '主题：深色模式（点击切跟随系统）';
+
+  const icon =
+    mode === 'system' ? (
+      <BrightnessAutoIcon fontSize='small' />
+    ) : mode === 'light' ? (
+      <LightModeIcon fontSize='small' />
+    ) : (
+      <DarkModeIcon fontSize='small' />
+    );
+
   return (
-    <Tooltip title={darkMode ? '切换到浅色模式' : '切换到深色模式'}>
+    <Tooltip title={tooltipTitle}>
       <IconButton
         size='small'
         onClick={onToggle}
@@ -26,7 +48,7 @@ export default function ThemeToggle({ darkMode, onToggle }: ThemeToggleProps) {
           },
         }}
       >
-        {darkMode ? <LightModeIcon fontSize='small' /> : <DarkModeIcon fontSize='small' />}
+        {icon}
       </IconButton>
     </Tooltip>
   );

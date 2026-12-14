@@ -30,6 +30,7 @@ import AnimationIcon from '@mui/icons-material/Animation';
 import SpeedIcon from '@mui/icons-material/Speed';
 import BugReportIcon from '@mui/icons-material/BugReport';
 import ConfirmDialog from '../ConfirmDialog';
+import { THEME_PRESETS } from '../../theme/tokens';
 
 interface TabPanelProps {
   children?: React.ReactNode;
@@ -59,6 +60,8 @@ interface EnhancedSettingsProps {
   onSaveConfig: (key: string, value: string) => Promise<void>;
   /** 批量保存变更的配置项（单次请求完成） */
   onSaveConfigs?: (changed: Record<string, string>) => Promise<void>;
+  /** 实时预览配置（边改边看效果，取消或关闭时传 null 回滚） */
+  onPreviewConfigs?: (preview: Record<string, string> | null) => void;
   /** 按域名自动分组：返回结果描述字符串（由 App 端执行数据操作并刷新） */
   onAutoGroup?: () => Promise<string>;
   /** 开发者选项（仅本机 localStorage，与 D1 全局配置无关） */
@@ -84,6 +87,7 @@ export default function EnhancedSettings({
   configs,
   onSaveConfig,
   onSaveConfigs,
+  onPreviewConfigs,
   onAutoGroup,
   devOptions = { fps: false, log: false },
   onDevOptionsChange,
@@ -98,11 +102,20 @@ export default function EnhancedSettings({
     if (open) {
       setTempConfigs({ ...configs });
       setSaveError(null);
+    } else {
+      onPreviewConfigs?.(null);
     }
-  }, [open, configs]);
+    return () => {
+      onPreviewConfigs?.(null);
+    };
+  }, [open, configs, onPreviewConfigs]);
 
   const handleConfigChange = (key: string, value: string) => {
-    setTempConfigs((prev) => ({ ...prev, [key]: value }));
+    setTempConfigs((prev) => {
+      const next = { ...prev, [key]: value };
+      onPreviewConfigs?.(next);
+      return next;
+    });
   };
 
   // 自动分组：由 App 端执行数据处理并返回结果文案
@@ -144,6 +157,7 @@ export default function EnhancedSettings({
           );
         }
       }
+      onPreviewConfigs?.(null);
       onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : '未知错误';
@@ -278,8 +292,91 @@ export default function EnhancedSettings({
                   </Typography>
                 </Box>
               }
+              sx={{ mb: 1, display: 'flex' }}
+            />
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={tempConfigs['site.hideHero'] === 'true'}
+                  onChange={(e) =>
+                    handleConfigChange('site.hideHero', e.target.checked ? 'true' : 'false')
+                  }
+                />
+              }
+              label={
+                <Box>
+                  <Typography variant='body1'>隐藏顶部欢迎区</Typography>
+                  <Typography variant='caption' color='text.secondary'>
+                    开启后收起大标题欢迎区，打开首页即直达书签网格（首屏多展示 1～2 排）
+                  </Typography>
+                </Box>
+              }
               sx={{ mb: 2, display: 'flex' }}
             />
+
+            <Typography variant='subtitle2' gutterBottom>
+              主题色板（所见即所得，点击实时预览）
+            </Typography>
+            <Box
+              sx={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(112px, 1fr))',
+                gap: 1,
+                mb: 2,
+              }}
+            >
+              {THEME_PRESETS.map((preset) => {
+                const currentPreset = tempConfigs['site.themePreset'] || 'terracotta';
+                const active = currentPreset === preset.key;
+                return (
+                  <Paper
+                    key={preset.key}
+                    onClick={() => handleConfigChange('site.themePreset', preset.key)}
+                    sx={{
+                      p: 1.25,
+                      cursor: 'pointer',
+                      borderRadius: 'var(--radius-md)',
+                      border: 2,
+                      borderColor: active ? 'var(--color-accent)' : 'var(--color-border)',
+                      bgcolor: active ? 'var(--color-accent-dim)' : 'var(--color-card)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 0.75,
+                      transition: 'border-color 150ms ease, background-color 150ms ease',
+                    }}
+                  >
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                      <Box
+                        sx={{
+                          width: 18,
+                          height: 18,
+                          borderRadius: '50%',
+                          bgcolor: preset.dark.accent,
+                          border: '1px solid rgba(255,255,255,0.2)',
+                        }}
+                      />
+                      <Box
+                        sx={{
+                          width: 14,
+                          height: 14,
+                          borderRadius: '50%',
+                          bgcolor: preset.light.accent,
+                          border: '1px solid rgba(0,0,0,0.12)',
+                        }}
+                      />
+                    </Box>
+                    <Box>
+                      <Typography variant='body2' sx={{ fontWeight: 600, lineHeight: 1.2 }}>
+                        {preset.name}
+                      </Typography>
+                      <Typography variant='caption' sx={{ color: 'var(--text-tertiary)' }}>
+                        {preset.description}
+                      </Typography>
+                    </Box>
+                  </Paper>
+                );
+              })}
+            </Box>
 
             <Divider sx={{ my: 2 }} />
 

@@ -12,7 +12,7 @@ import MoreVertIcon from '@mui/icons-material/MoreVert';
 import MenuIcon from '@mui/icons-material/Menu';
 import HomeIcon from '@mui/icons-material/Home';
 import SearchIcon from '@mui/icons-material/Search';
-import ThemeToggle from '../ThemeToggle';
+import ThemeToggle, { type ThemePreference } from '../ThemeToggle';
 import { useState } from 'react';
 
 interface TopBarProps {
@@ -20,6 +20,7 @@ interface TopBarProps {
   /** 当前视图面包屑名称（桌面端避免与侧边栏顶部重复显示站点名称） */
   viewLabel?: string;
   darkMode: boolean;
+  themePreference?: ThemePreference;
   isAuthenticated: boolean;
   /** 是否处于游客会话（只读浏览公开内容） */
   isGuestMode?: boolean;
@@ -44,6 +45,7 @@ export default function TopBar({
   title,
   viewLabel,
   darkMode,
+  themePreference,
   isAuthenticated,
   isGuestMode = false,
   showSearchButton = true,
@@ -184,7 +186,11 @@ export default function TopBar({
           </Tooltip>
         )}
 
-        <ThemeToggle darkMode={darkMode} onToggle={onToggleTheme} />
+        <ThemeToggle
+          darkMode={darkMode}
+          themePreference={themePreference}
+          onToggle={onToggleTheme}
+        />
 
         {isAuthenticated && (
           <>

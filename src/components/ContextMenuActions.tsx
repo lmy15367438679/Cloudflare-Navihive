@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import EditIcon from '@mui/icons-material/Edit';
 import DeleteIcon from '@mui/icons-material/Delete';
 import DriveFileMoveIcon from '@mui/icons-material/DriveFileMove';
+import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 
 export interface ContextMenuAction {
   label: string;
@@ -14,11 +15,20 @@ export interface ContextMenuAction {
 export const siteContextActions = (
   onEdit: () => void,
   onDelete: () => void,
-  onMoveGroupRequest?: () => void
+  onMoveGroupRequest?: () => void,
+  onCopyUrl?: () => void
 ): ContextMenuAction[] => {
-  const actions: ContextMenuAction[] = [
-    { label: '编辑', icon: <EditIcon fontSize='small' />, onClick: onEdit },
-  ];
+  const actions: ContextMenuAction[] = [];
+
+  if (onCopyUrl) {
+    actions.push({
+      label: '复制链接',
+      icon: <ContentCopyIcon fontSize='small' />,
+      onClick: onCopyUrl,
+    });
+  }
+
+  actions.push({ label: '编辑', icon: <EditIcon fontSize='small' />, onClick: onEdit });
 
   if (onMoveGroupRequest) {
     actions.push({

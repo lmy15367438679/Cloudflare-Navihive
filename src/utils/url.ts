@@ -93,6 +93,29 @@ export function extractDomain(url: string): string | null {
 }
 
 /**
+ * 返回用于卡片副标的精简域名（自动去除 www.）
+ */
+export function getDisplayDomain(url: string): string {
+  const domain = extractDomain(url);
+  if (!domain) return '';
+  return domain.replace(/^www\./i, '');
+}
+
+const AVATAR_HUES = [18, 36, 152, 198, 224, 266, 326, 4] as const;
+
+/**
+ * 根据域名或站点名生成稳定的柔和徽章色（HSL 变量），让无图标站点更具辨识度
+ */
+export function getAvatarHue(seed: string): number {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  }
+  const index = Math.abs(hash) % AVATAR_HUES.length;
+  return AVATAR_HUES[index] ?? 18;
+}
+
+/**
  * 将远程图标 URL 转为 CF 边缘缓存代理 URL（/api/icon）
  * - data: / 相对路径原样返回（不代理）
  * - 非法 URL 原样返回（交给 img onError 回退字母图标）
