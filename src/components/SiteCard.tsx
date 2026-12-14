@@ -2,6 +2,7 @@ import { useState, useEffect, memo, useCallback } from 'react';
 import { Site } from '../API/http';
 import { GroupWithSites } from '../types';
 import SiteSettingsModal from './SiteSettingsModal';
+import ConfirmDialog from './ConfirmDialog';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import {
@@ -15,8 +16,13 @@ import {
   ListItemButton,
   ListItemText,
   IconButton,
+  Tooltip,
 } from '@mui/material';
-import { Star as StarIcon, StarBorder as StarBorderIcon } from '@mui/icons-material';
+import StarIcon from '@mui/icons-material/Star';
+import StarBorderIcon from '@mui/icons-material/StarBorder';
+import MoreVertIcon from '@mui/icons-material/MoreVert';
+import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
+import NoteIcon from '@mui/icons-material/StickyNote2Outlined';
 import { useContextMenu } from './useContextMenu';
 import { ContextMenuPopper } from './ContextMenu';
 import { siteContextActions } from './ContextMenuActions';
@@ -59,12 +65,20 @@ const SiteCard = memo(function SiteCard({
 }: SiteCardProps) {
   const [showSettings, setShowSettings] = useState(false);
   const [showMoveDialog, setShowMoveDialog] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [iconError, setIconError] = useState(!site.icon);
   const [imageLoaded, setImageLoaded] = useState(false);
+
   // 图标资源地址：默认直连 /api/icon 代理（内含 Cloudflare 边缘缓存）；
   // 开启 site.imageCache 后优先用 Cache API 命中本地副本，二次渲染时零网络往返
   const iconHref = site.icon ? getIconProxyUrl(site.icon) : '';
   const [iconSrc, setIconSrc] = useState(iconHref);
+
+  // 站点图标 URL 更新时重置加载/错误状态，避免编辑图标后卡片不刷新
+  useEffect(() => {
+    setIconError(!site.icon);
+    setImageLoaded(false);
+  }, [site.icon]);
 
   useEffect(() => {
     let cancelled = false;
@@ -98,7 +112,6 @@ const SiteCard = memo(function SiteCard({
         objectUrl = URL.createObjectURL(blob);
         setIconSrc(objectUrl);
       } catch {
-        // data:/blob: URL 或 Cache API 不可用等异常：回落到直连代理
         if (!cancelled) setIconSrc(iconHref);
       }
     })();
@@ -108,6 +121,7 @@ const SiteCard = memo(function SiteCard({
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [iconHref, imageCache, site.icon]);
+
   const { position, close, open } = useContextMenu();
 
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -124,12 +138,7 @@ const SiteCard = memo(function SiteCard({
   };
 
   const fallbackIcon = site.name.charAt(0).toUpperCase();
-
-  const handleCardClick = useCallback(() => {
-    if (!isEditMode && site.url) {
-      window.open(site.url, '_blank');
-    }
-  }, [isEditMode, site.url]);
+  const isPrivate = viewMode === 'edit' && site.is_public === 0;
 
   const handleContextMenu = useCallback(
     (e: React.MouseEvent) => {
@@ -140,13 +149,18 @@ const SiteCard = memo(function SiteCard({
     [viewMode, open]
   );
 
+  const handleMoreClick = useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      e.preventDefault();
+      open(e);
+    },
+    [open]
+  );
+
   const contextActions = siteContextActions(
     () => setShowSettings(true),
-    () => {
-      if (site.id && window.confirm(`确定删除站点「${site.name}」？`)) {
-        onDelete(site.id);
-      }
-    },
+    () => setShowDeleteConfirm(true),
     groups && groups.length > 1
       ? () => {
           close();
@@ -155,49 +169,8 @@ const SiteCard = memo(function SiteCard({
       : undefined
   );
 
-  const cardContent = (
-    <Box
-      ref={setNodeRef}
-      className='site-card'
-      style={isEditMode ? style : undefined}
-      {...(isEditMode ? { ...attributes, ...listeners } : {})}
-      onClick={isEditMode ? undefined : handleCardClick}
-      onContextMenu={handleContextMenu}
-      title={isEditMode ? undefined : site.url}
-      sx={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 1.4,
-        p: 1.5,
-        borderRadius: 'var(--radius-lg)',
-        border: '1px solid var(--color-border)',
-        bgcolor: 'var(--color-card)',
-        cursor: isEditMode ? 'grab' : 'pointer',
-        // 性能：静态卡片不强制建 GPU 合成层（translate3d/backface-visibility 会让
-        // Chrome 为每张卡各建一层，卡片一多 GPU 合成即饱和 → 桌面掉帧）。
-        // 拖拽时 DnD 通过 style 注入 transform/zIndex/opacity，仍走 GPU 合成，不受影响。
-        // 性能：静态卡片不强制建 GPU 合成层，也不加 contain: layout（每个卡片独立
-        // containment 单元会阻止 Chrome 滚动时合并/复用 tile，是滚动掉帧的隐性来源）。
-        // hover 仅在编辑模式启用且瞬时变色（无 transition）：浏览模式（访客滚动书签）
-        // 完全无 hover 视觉变化 → 滚动时零 tile invalidate，Chrome 纯 GPU 平移即流畅。
-        minHeight: 68,
-        boxShadow: 'var(--shadow-sm)',
-        ...(viewMode === 'edit'
-          ? {
-              '&:hover': {
-                bgcolor: 'var(--color-card-hover)',
-                borderColor: 'var(--color-border-strong)',
-                boxShadow: 'var(--shadow-md)',
-              },
-            }
-          : {}),
-        ...(isDragging && {
-          opacity: 0.7,
-          borderColor: 'var(--color-accent-muted)',
-          boxShadow: 'var(--shadow-sm)',
-        }),
-      }}
-    >
+  const linkInner = (
+    <>
       {/* Icon */}
       {!iconError && site.icon ? (
         <Box position='relative' width={34} height={34} flexShrink={0} className='site-card-icon'>
@@ -251,18 +224,32 @@ const SiteCard = memo(function SiteCard({
 
       {/* Text */}
       <Box sx={{ flex: 1, minWidth: 0 }}>
-        <Typography
-          noWrap
-          sx={{
-            fontFamily: 'var(--font-heading)',
-            fontSize: '14px',
-            fontWeight: 650,
-            color: 'var(--text-primary)',
-            lineHeight: 1.3,
-          }}
-        >
-          {site.name}
-        </Typography>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0 }}>
+          <Typography
+            noWrap
+            sx={{
+              fontFamily: 'var(--font-heading)',
+              fontSize: '14px',
+              fontWeight: 650,
+              color: 'var(--text-primary)',
+              lineHeight: 1.3,
+            }}
+          >
+            {site.name}
+          </Typography>
+          {isPrivate && (
+            <Tooltip title='私密站点（仅管理员可见）'>
+              <LockOutlinedIcon
+                sx={{ fontSize: 13, color: 'var(--text-tertiary)', flexShrink: 0 }}
+              />
+            </Tooltip>
+          )}
+          {site.notes && (
+            <Tooltip title={`备注：${site.notes}`}>
+              <NoteIcon sx={{ fontSize: 13, color: 'var(--text-tertiary)', flexShrink: 0 }} />
+            </Tooltip>
+          )}
+        </Box>
         {site.description && (
           <Typography
             sx={{
@@ -280,35 +267,129 @@ const SiteCard = memo(function SiteCard({
           </Typography>
         )}
       </Box>
+    </>
+  );
 
-      {/* 收藏星标（浏览与管理员编辑模式都显示）：
-          用原生 title 而非 MUI Tooltip，保持零 JS hover 行为；
-          编辑模式用 pointerdown/mousedown 拦截，避免星标点击触发 DnD 拖拽 */}
-      {onToggleFavorite && site.id != null && (
-        <IconButton
-          size='small'
-          title={isFavorite ? '取消收藏' : '收藏此站点'}
-          aria-label={isFavorite ? '取消收藏' : '收藏此站点'}
-          onPointerDown={(e) => e.stopPropagation()}
-          onMouseDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            e.preventDefault();
-            onToggleFavorite(site.id as number);
-          }}
+  const cardContent = (
+    <Box
+      ref={setNodeRef}
+      className='site-card'
+      style={isEditMode ? style : undefined}
+      {...(isEditMode ? { ...attributes, ...listeners } : {})}
+      onContextMenu={handleContextMenu}
+      sx={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 0.5,
+        p: 1.5,
+        borderRadius: 'var(--radius-lg)',
+        border: '1px solid var(--color-border)',
+        bgcolor: 'var(--color-card)',
+        cursor: isEditMode ? 'grab' : 'pointer',
+        minHeight: 68,
+        boxShadow: 'var(--shadow-sm)',
+        '&:hover': {
+          borderColor: 'var(--color-border-strong)',
+          ...(viewMode === 'edit'
+            ? {
+                bgcolor: 'var(--color-card-hover)',
+                boxShadow: 'var(--shadow-md)',
+              }
+            : {}),
+        },
+        '&:hover .site-card-more-btn, &:focus-within .site-card-more-btn': {
+          opacity: 1,
+        },
+        ...(isDragging && {
+          opacity: 0.7,
+          borderColor: 'var(--color-accent-muted)',
+          boxShadow: 'var(--shadow-sm)',
+        }),
+      }}
+    >
+      {/* 主内容区：非拖拽排序态使用原生 <a>，支持中键/Cmd+点击/复制链接/键盘导航与 URL 预览 */}
+      {!isEditMode && site.url ? (
+        <Box
+          component='a'
+          href={site.url}
+          target='_blank'
+          rel='noopener noreferrer'
+          title={site.url}
           sx={{
-            ml: 0.5,
-            p: 0.5,
-            color: isFavorite ? '#f5b301' : 'var(--text-tertiary)',
-            '&:hover': {
-              color: isFavorite ? '#f5b301' : 'var(--text-secondary)',
-              bgcolor: 'transparent',
-            },
+            display: 'flex',
+            alignItems: 'center',
+            gap: 1.4,
+            flex: 1,
+            minWidth: 0,
+            textDecoration: 'none',
+            color: 'inherit',
+            borderRadius: 'var(--radius-sm)',
           }}
         >
-          {isFavorite ? <StarIcon fontSize='small' /> : <StarBorderIcon fontSize='small' />}
-        </IconButton>
+          {linkInner}
+        </Box>
+      ) : (
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.4, flex: 1, minWidth: 0 }}>
+          {linkInner}
+        </Box>
       )}
+
+      {/* 右侧操作按钮组（与 <a> 平级，避免嵌套可交互元素） */}
+      <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+        {onToggleFavorite && site.id != null && (
+          <IconButton
+            size='small'
+            title={isFavorite ? '取消收藏' : '收藏此站点'}
+            aria-label={isFavorite ? '取消收藏' : '收藏此站点'}
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              onToggleFavorite(site.id as number);
+            }}
+            sx={{
+              p: 0.5,
+              color: isFavorite ? 'var(--color-warning)' : 'var(--text-tertiary)',
+              '&:hover': {
+                color: isFavorite ? 'var(--color-warning)' : 'var(--text-secondary)',
+                bgcolor: 'transparent',
+              },
+            }}
+          >
+            {isFavorite ? <StarIcon fontSize='small' /> : <StarBorderIcon fontSize='small' />}
+          </IconButton>
+        )}
+
+        {/* 编辑模式「更多操作」按钮：确保手机/触控端无需右键也能编辑、移动、删除站点 */}
+        {viewMode === 'edit' && !isEditMode && (
+          <IconButton
+            size='small'
+            className='site-card-more-btn'
+            title='站点操作'
+            aria-label={`操作站点 ${site.name}`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={handleMoreClick}
+            sx={{
+              p: 0.5,
+              color: 'var(--text-tertiary)',
+              opacity: 0,
+              transition: 'opacity 140ms ease, color 140ms ease',
+              '@media (hover: none), (pointer: coarse)': {
+                opacity: 0.72,
+              },
+              '&:hover, &:focus-visible': {
+                opacity: 1,
+                color: 'var(--text-primary)',
+                bgcolor: 'var(--color-accent-dim)',
+              },
+            }}
+          >
+            <MoreVertIcon sx={{ fontSize: 18 }} />
+          </IconButton>
+        )}
+      </Box>
     </Box>
   );
 
@@ -316,58 +397,55 @@ const SiteCard = memo(function SiteCard({
     <>
       {cardContent}
 
-      <ContextMenuPopper position={position} onClose={close} actions={contextActions} />
+      {position && (
+        <ContextMenuPopper position={position} onClose={close} actions={contextActions} />
+      )}
 
-      {/* 移动到分组对话框 */}
-      <Dialog
-        open={showMoveDialog}
-        onClose={() => setShowMoveDialog(false)}
-        maxWidth='xs'
-        fullWidth
-        slotProps={{
-          paper: {
-            sx: {
-              bgcolor: 'var(--color-elevated)',
-              border: '1px solid var(--color-border)',
-              borderRadius: 'var(--radius-lg)',
-            },
-          },
-        }}
-      >
-        <DialogTitle sx={{ fontFamily: 'var(--font-heading)', fontSize: '15px', fontWeight: 600 }}>
-          将「{site.name}」移到哪个分组？
-        </DialogTitle>
-        <DialogContent sx={{ p: 1 }}>
-          <List dense>
-            {(groups || [])
-              .filter((g) => g.id !== site.group_id)
-              .map((group) => (
-                <ListItemButton
-                  key={group.id}
-                  onClick={() => {
-                    if (onMoveGroup && site.id && group.id) {
-                      onMoveGroup(site.id, group.id);
-                    }
-                    setShowMoveDialog(false);
-                  }}
-                  sx={{
-                    borderRadius: 'var(--radius-md)',
-                    mb: 0.25,
-                    '&:hover': { bgcolor: 'var(--color-accent-dim)' },
-                  }}
-                >
-                  <ListItemText
-                    primary={group.name}
-                    primaryTypographyProps={{
-                      fontFamily: 'var(--font-body)',
-                      fontSize: '14px',
+      {/* 移动到分组对话框（仅打开时挂载，避免数百张卡片各自挂载空 Dialog） */}
+      {showMoveDialog && (
+        <Dialog
+          open={showMoveDialog}
+          onClose={() => setShowMoveDialog(false)}
+          maxWidth='xs'
+          fullWidth
+        >
+          <DialogTitle
+            sx={{ fontFamily: 'var(--font-heading)', fontSize: '15px', fontWeight: 600 }}
+          >
+            将「{site.name}」移到哪个分组？
+          </DialogTitle>
+          <DialogContent sx={{ p: 1 }}>
+            <List dense>
+              {(groups || [])
+                .filter((g) => g.id !== site.group_id)
+                .map((group) => (
+                  <ListItemButton
+                    key={group.id}
+                    onClick={() => {
+                      if (onMoveGroup && site.id && group.id) {
+                        onMoveGroup(site.id, group.id);
+                      }
+                      setShowMoveDialog(false);
                     }}
-                  />
-                </ListItemButton>
-              ))}
-          </List>
-        </DialogContent>
-      </Dialog>
+                    sx={{
+                      borderRadius: 'var(--radius-md)',
+                      mb: 0.25,
+                      '&:hover': { bgcolor: 'var(--color-accent-dim)' },
+                    }}
+                  >
+                    <ListItemText
+                      primary={group.name}
+                      primaryTypographyProps={{
+                        fontFamily: 'var(--font-body)',
+                        fontSize: '14px',
+                      }}
+                    />
+                  </ListItemButton>
+                ))}
+            </List>
+          </DialogContent>
+        </Dialog>
+      )}
 
       {showSettings && (
         <SiteSettingsModal
@@ -375,7 +453,23 @@ const SiteCard = memo(function SiteCard({
           onUpdate={onUpdate}
           onDelete={onDelete}
           onClose={() => setShowSettings(false)}
+          groups={groups}
           iconApi={iconApi}
+        />
+      )}
+
+      {showDeleteConfirm && (
+        <ConfirmDialog
+          open={showDeleteConfirm}
+          title='删除站点'
+          description={`确定删除站点「${site.name}」？此操作不可恢复。`}
+          confirmLabel='删除'
+          destructive
+          onCancel={() => setShowDeleteConfirm(false)}
+          onConfirm={() => {
+            setShowDeleteConfirm(false);
+            if (site.id) onDelete(site.id);
+          }}
         />
       )}
     </>

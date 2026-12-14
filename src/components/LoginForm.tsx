@@ -9,8 +9,13 @@ import {
   Paper,
   FormControlLabel,
   Checkbox,
+  InputAdornment,
+  IconButton,
 } from '@mui/material';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
+import VisibilityIcon from '@mui/icons-material/Visibility';
+import VisibilityOffIcon from '@mui/icons-material/VisibilityOff';
+import ThemeToggle from './ThemeToggle';
 
 interface LoginFormProps {
   onLogin: (username: string, password: string, rememberMe: boolean) => void;
@@ -20,6 +25,8 @@ interface LoginFormProps {
   guestAvailable?: boolean;
   loading?: boolean;
   error?: string | null;
+  darkMode?: boolean;
+  onToggleTheme?: () => void;
 }
 
 const LoginForm: React.FC<LoginFormProps> = ({
@@ -28,9 +35,12 @@ const LoginForm: React.FC<LoginFormProps> = ({
   guestAvailable = false,
   loading = false,
   error = null,
+  darkMode,
+  onToggleTheme,
 }) => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(false);
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -52,6 +62,7 @@ const LoginForm: React.FC<LoginFormProps> = ({
       <Paper
         elevation={0}
         sx={{
+          position: 'relative',
           p: { xs: 3, sm: 4 },
           borderRadius: 'var(--radius-lg)',
           width: '100%',
@@ -61,6 +72,11 @@ const LoginForm: React.FC<LoginFormProps> = ({
           boxShadow: 'var(--shadow-lg)',
         }}
       >
+        {onToggleTheme && typeof darkMode === 'boolean' && (
+          <Box sx={{ position: 'absolute', top: 14, right: 14 }}>
+            <ThemeToggle darkMode={darkMode} onToggle={onToggleTheme} />
+          </Box>
+        )}
         <Box
           sx={{
             display: 'flex',
@@ -79,7 +95,7 @@ const LoginForm: React.FC<LoginFormProps> = ({
               justifyContent: 'center',
               alignItems: 'center',
               backgroundColor: 'var(--color-accent)',
-              color: 'white',
+              color: 'var(--text-on-accent)',
             }}
           >
             <LockOutlinedIcon fontSize='large' />
@@ -133,13 +149,34 @@ const LoginForm: React.FC<LoginFormProps> = ({
             fullWidth
             name='password'
             label='密码'
-            type='password'
+            type={showPassword ? 'text' : 'password'}
             id='password'
             autoComplete='current-password'
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             disabled={loading}
             sx={{ mb: 2 }}
+            slotProps={{
+              input: {
+                endAdornment: (
+                  <InputAdornment position='end'>
+                    <IconButton
+                      aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      edge='end'
+                      size='small'
+                      disabled={loading}
+                    >
+                      {showPassword ? (
+                        <VisibilityOffIcon fontSize='small' />
+                      ) : (
+                        <VisibilityIcon fontSize='small' />
+                      )}
+                    </IconButton>
+                  </InputAdornment>
+                ),
+              },
+            }}
           />
           <FormControlLabel
             control={

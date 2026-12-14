@@ -1,8 +1,17 @@
-import { useState, useCallback, useEffect, cloneElement, isValidElement } from 'react';
+import {
+  useState,
+  useCallback,
+  useEffect,
+  cloneElement,
+  isValidElement,
+  lazy,
+  Suspense,
+} from 'react';
 import { Box, Drawer } from '@mui/material';
 import type { ReactNode } from 'react';
-import ParticlesBackground from '../Effects/ParticlesBackground';
 import { OPEN_MOBILE_DRAWER_EVENT, requestSearchFocus } from '../../hooks/useSearchShortcut';
+
+const ParticlesBackground = lazy(() => import('../Effects/ParticlesBackground'));
 
 interface AppLayoutProps {
   sidebar: ReactNode;
@@ -105,7 +114,11 @@ export default function AppLayout({
 
       {/* 粒子背景装饰层（site.particlesEnabled）：canvas 全屏 fixed，z-index 1
           位于背景壁纸之上、内容之下；pointer-events: none 不挡任何交互 */}
-      {particles && <ParticlesBackground />}
+      {particles && (
+        <Suspense fallback={null}>
+          <ParticlesBackground />
+        </Suspense>
+      )}
 
       <Box sx={{ ml: { xs: 0, md: 'var(--sidebar-width)' } }}>{topBarWithMobile}</Box>
 

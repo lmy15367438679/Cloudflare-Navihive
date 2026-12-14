@@ -61,10 +61,15 @@ export function useAuth({ api, onLoginSuccess, onLogout }: UseAuthOptions) {
         if (!authConfig.enabled || !authConfig.guestAvailable) {
           writeGuestMode(false); // 站点关闭了游客模式，清除标记
         }
-        setIsGuestMode(guestModeActive && authConfig.enabled && authConfig.guestAvailable);
-        setIsAuthRequired(authConfig.enabled && !(guestModeActive && authConfig.guestAvailable));
+        const isRestoredGuest = guestModeActive && authConfig.enabled && authConfig.guestAvailable;
+        const requiresLogin = authConfig.enabled && !isRestoredGuest;
+        setIsGuestMode(isRestoredGuest);
+        setIsAuthRequired(requiresLogin);
         setViewMode('readonly');
-        await onLoginSuccess?.();
+        // 仅在不拦截登录墙时（认证未开启，或已进入游客会话）才拉取页面数据，避免未登录时发无效请求
+        if (!requiresLogin) {
+          await onLoginSuccess?.();
+        }
       } else {
         setIsAuthenticated(true);
         setIsAuthRequired(false);

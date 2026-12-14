@@ -57,7 +57,7 @@ function isTypingTarget(target: EventTarget | null): boolean {
  * 注：监听挂在 document 捕获阶段，Dialog/Drawer 内的输入框无法提前拦截，
  *     保证快捷键在任何弹层状态下都可用；`/` 通过 isTypingTarget 自行退让。
  */
-export function useSearchShortcut(): void {
+export function useSearchShortcut(onOpen?: () => void): void {
   useEffect(() => {
     const handleGlobalShortcut = (e: KeyboardEvent) => {
       // 按住不放会连续触发 keydown，只响应首次按下
@@ -70,11 +70,15 @@ export function useSearchShortcut(): void {
       if (!isFocusSearch && !isSlashSearch) return;
 
       e.preventDefault();
-      window.dispatchEvent(new CustomEvent(OPEN_MOBILE_DRAWER_EVENT));
-      requestSearchFocus();
+      if (onOpen) {
+        onOpen();
+      } else {
+        window.dispatchEvent(new CustomEvent(OPEN_MOBILE_DRAWER_EVENT));
+        requestSearchFocus();
+      }
     };
 
     document.addEventListener('keydown', handleGlobalShortcut, true);
     return () => document.removeEventListener('keydown', handleGlobalShortcut, true);
-  }, []);
+  }, [onOpen]);
 }

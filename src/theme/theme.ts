@@ -152,7 +152,8 @@ export function createAppTheme(darkMode: boolean) {
       MuiDialog: {
         styleOverrides: {
           paper: {
-            borderRadius: 'var(--radius-xl)',
+            backgroundColor: 'var(--color-elevated)',
+            borderRadius: 'var(--radius-lg)',
             border: '1px solid var(--color-border)',
             boxShadow: 'var(--shadow-lg)',
           },

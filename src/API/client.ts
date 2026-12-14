@@ -90,11 +90,9 @@ export class NavigationClient {
 
       // 对于 GET 请求（只读操作），允许返回空数据而不抛出异常
       if (!options.method || options.method === 'GET') {
-        // 尝试解析响应，如果是访客模式可能返回部分数据
         try {
-          return response.json();
+          return await response.json();
         } catch {
-          // 如果无法解析，返回空数组/对象
           return endpoint.includes('config') ? {} : [];
         }
       }
@@ -104,14 +102,19 @@ export class NavigationClient {
     }
 
     if (!response.ok) {
-      throw new Error(`API错误: ${response.status}`);
+      let message = `API错误: ${response.status}`;
+      try {
+        const errData = (await response.json()) as { message?: string; error?: string };
+        if (errData?.message) message = errData.message;
+        else if (errData?.error) message = errData.error;
+      } catch {
+        // 忽略非 JSON 错误体
+      }
+      throw new Error(message);
     }
 
-    // 请求成功，标记为已认证（如果之前未认证）
-    if (response.ok && !this.isAuthenticated) {
-      this.isAuthenticated = true;
-    }
-
+    // 注意：不能在任意 response.ok 时把 this.isAuthenticated 置为 true，
+    // 否则访客只读请求（200 OK）会误标为已认证。认证状态仅由 checkAuthStatus / login / logout 维护。
     return response.json();
   }
 
@@ -129,7 +132,8 @@ export class NavigationClient {
       }
 
       const data = await response.json();
-      return data.authenticated === true;
+      this.isAuthenticated = data.authenticated === true;
+      return this.isAuthenticated;
     } catch (error) {
       console.error('认证状态检查失败:', error);
       return false;
@@ -248,6 +252,14 @@ export class NavigationClient {
     return response.success;
   }
 
+  async setConfigs(configs: Record<string, string>): Promise<boolean> {
+    const response = await this.request('configs', {
+      method: 'PUT',
+      body: JSON.stringify(configs),
+    });
+    return response.success;
+  }
+
   async deleteConfig(key: string): Promise<boolean> {
     const response = await this.request(`configs/${key}`, {
       method: 'DELETE',
@@ -288,11 +300,15 @@ export class NavigationClient {
 
   // ========== 新增功能 API ==========
 
-  // 链接检测
-  async checkLinks(urls: string[]): Promise<{ success: boolean; results: LinkCheckResult[] }> {
+  // 链接检测（支持传入 AbortSignal，弹窗关闭时取消在途请求）
+  async checkLinks(
+    urls: string[],
+    signal?: AbortSignal
+  ): Promise<{ success: boolean; results: LinkCheckResult[] }> {
     return this.request('check-links', {
       method: 'POST',
       body: JSON.stringify({ urls }),
+      signal,
     });
   }
 

@@ -2,7 +2,7 @@
  * 一键链接检测组件
  * 批量检测所有站点URL的可访问性
  */
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import {
   Dialog,
   DialogTitle,
@@ -35,6 +35,10 @@ interface LinkCheckerProps {
   onClose: () => void;
   sites: Site[];
   apiBaseUrl?: string;
+  onCheckLinks?: (
+    urls: string[],
+    signal?: AbortSignal
+  ) => Promise<{ success: boolean; results: LinkCheckResult[] }>;
 }
 
 export default function LinkChecker({
@@ -42,13 +46,40 @@ export default function LinkChecker({
   onClose,
   sites,
   apiBaseUrl = '/api',
+  onCheckLinks,
 }: LinkCheckerProps) {
   const [results, setResults] = useState<LinkCheckResult[]>([]);
   const [checking, setChecking] = useState(false);
   const [progress, setProgress] = useState(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  // 预建 URL -> Site 映射，避免列表渲染时 O(N²) 反复 sites.find
+  const siteByUrl = useMemo(() => {
+    const map = new Map<string, Site>();
+    for (const s of sites) {
+      map.set(s.url, s);
+    }
+    return map;
+  }, [sites]);
+
+  // 弹窗关闭或组件卸载时中止在途请求
+  useEffect(() => {
+    if (!open) {
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      setChecking(false);
+    }
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, [open]);
 
   const handleCheckLinks = useCallback(async () => {
     if (sites.length === 0) return;
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     setChecking(true);
     setProgress(0);
@@ -59,20 +90,30 @@ export default function LinkChecker({
     const allResults: LinkCheckResult[] = [];
 
     for (let i = 0; i < urls.length; i += batchSize) {
+      if (controller.signal.aborted) return;
       const batch = urls.slice(i, i + batchSize);
       try {
-        const response = await fetch(`${apiBaseUrl}/check-links`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ urls: batch }),
-        });
-        const data = await response.json();
+        const data = onCheckLinks
+          ? await onCheckLinks(batch, controller.signal)
+          : await (async () => {
+              const response = await fetch(`${apiBaseUrl}/check-links`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                signal: controller.signal,
+                body: JSON.stringify({ urls: batch }),
+              });
+              return (await response.json()) as { success: boolean; results: LinkCheckResult[] };
+            })();
+        if (controller.signal.aborted) return;
         if (data.success && data.results) {
           allResults.push(...data.results);
+          setResults([...allResults]);
         }
-      } catch {
-        // API 调用失败，使用前端模拟检测
+      } catch (err) {
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          return;
+        }
         for (const url of batch) {
           allResults.push({
             url,
@@ -80,14 +121,17 @@ export default function LinkChecker({
             error: '检测服务不可用',
           });
         }
+        setResults([...allResults]);
       }
       setProgress(Math.min(((i + batchSize) / urls.length) * 100, 100));
     }
 
-    setResults(allResults);
-    setProgress(100);
-    setChecking(false);
-  }, [sites, apiBaseUrl]);
+    if (!controller.signal.aborted) {
+      setResults(allResults);
+      setProgress(100);
+      setChecking(false);
+    }
+  }, [sites, apiBaseUrl, onCheckLinks]);
 
   const getStatusIcon = (status: string) => {
     switch (status) {
@@ -209,7 +253,7 @@ export default function LinkChecker({
 
             <List sx={{ maxHeight: 400, overflow: 'auto' }}>
               {results.map((result, index) => {
-                const site = sites.find((s) => s.url === result.url);
+                const site = siteByUrl.get(result.url);
                 return (
                   <ListItem key={index} divider>
                     <ListItemIcon sx={{ minWidth: 36 }}>

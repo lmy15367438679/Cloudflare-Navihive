@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { Site, Group } from '../API/http';
 import { extractDomain, isSecureUrl, getIconProxyUrl } from '../utils/url';
+import ConfirmDialog from './ConfirmDialog';
 // Material UI 导入
 import {
   Dialog,
@@ -20,7 +21,6 @@ import {
   Stack,
   Divider,
   Avatar,
-  useTheme,
   SelectChangeEvent,
   InputAdornment,
   Alert,
@@ -50,8 +50,6 @@ export default function SiteSettingsModal({
   groups = [],
   iconApi = 'https://www.faviconextractor.com/favicon/{domain}?larger=true',
 }: SiteSettingsModalProps) {
-  const theme = useTheme();
-
   // 存储字符串形式的group_id，与Material-UI的Select兼容
   const [formData, setFormData] = useState({
     name: site.name,
@@ -68,8 +66,9 @@ export default function SiteSettingsModal({
     site.icon ? getIconProxyUrl(site.icon) : null
   );
 
-  // 验证错误
+  // 验证错误与删除确认
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   // 处理表单字段变化
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
@@ -149,275 +148,277 @@ export default function SiteSettingsModal({
     onClose();
   };
 
-  // 确认删除
+  // 打开删除确认弹窗
   const confirmDelete = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (window.confirm('确定要删除这个网站吗？此操作不可恢复。')) {
-      onDelete(site.id!);
-      onClose();
-    }
+    setConfirmDeleteOpen(true);
   };
 
   // 计算首字母图标
   const fallbackIcon = formData.name?.charAt(0).toUpperCase() || 'A';
 
   return (
-    <Dialog
-      open={true}
-      onClose={onClose}
-      fullWidth
-      maxWidth='sm'
-      PaperProps={{
-        sx: {
-          borderRadius: 2,
-          backgroundColor: theme.palette.background.paper,
-        },
-      }}
-    >
-      <DialogTitle
-        sx={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          padding: 2,
-          pb: 1.5,
-        }}
-      >
-        <Typography variant='h6' component='div' fontWeight='600'>
-          网站设置
-        </Typography>
-        <IconButton edge='end' color='inherit' onClick={onClose} aria-label='关闭' size='small'>
-          <CloseIcon />
-        </IconButton>
-      </DialogTitle>
+    <>
+      <Dialog open={true} onClose={onClose} fullWidth maxWidth='sm'>
+        <DialogTitle
+          sx={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            padding: 2,
+            pb: 1.5,
+          }}
+        >
+          <Typography variant='h6' component='div' fontWeight='600'>
+            网站设置
+          </Typography>
+          <IconButton edge='end' color='inherit' onClick={onClose} aria-label='关闭' size='small'>
+            <CloseIcon />
+          </IconButton>
+        </DialogTitle>
 
-      <Divider />
+        <Divider />
 
-      <form onSubmit={handleSubmit}>
-        <DialogContent sx={{ pt: 2 }}>
-          <Stack spacing={2.5}>
-            {/* 验证错误提示 */}
-            {validationError && (
-              <Alert severity='error' onClose={() => setValidationError(null)}>
-                {validationError}
-              </Alert>
-            )}
+        <form onSubmit={handleSubmit}>
+          <DialogContent sx={{ pt: 2 }}>
+            <Stack spacing={2.5}>
+              {/* 验证错误提示 */}
+              {validationError && (
+                <Alert severity='error' onClose={() => setValidationError(null)}>
+                  {validationError}
+                </Alert>
+              )}
 
-            {/* 网站名称 */}
-            <TextField
-              id='name'
-              name='name'
-              label='网站名称'
-              required
-              fullWidth
-              value={formData.name || ''}
-              onChange={handleChange}
-              placeholder='输入网站名称'
-              variant='outlined'
-              size='small'
-            />
+              {/* 网站名称 */}
+              <TextField
+                id='name'
+                name='name'
+                label='网站名称'
+                required
+                fullWidth
+                value={formData.name || ''}
+                onChange={handleChange}
+                placeholder='输入网站名称'
+                variant='outlined'
+                size='small'
+              />
 
-            {/* 网站链接 */}
-            <TextField
-              id='url'
-              name='url'
-              label='网站链接'
-              required
-              fullWidth
-              value={formData.url || ''}
-              onChange={handleChange}
-              placeholder='https://example.com'
-              variant='outlined'
-              size='small'
-              type='url'
-            />
+              {/* 网站链接 */}
+              <TextField
+                id='url'
+                name='url'
+                label='网站链接'
+                required
+                fullWidth
+                value={formData.url || ''}
+                onChange={handleChange}
+                placeholder='https://example.com'
+                variant='outlined'
+                size='small'
+                type='url'
+              />
 
-            {/* 网站图标 */}
-            <Box>
-              <Typography variant='body2' color='text.secondary' gutterBottom>
-                图标 URL
-              </Typography>
-              <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center' }}>
-                {iconPreview ? (
-                  <Avatar
-                    src={iconPreview}
-                    alt={formData.name || 'Icon Preview'}
-                    sx={{ width: 40, height: 40, borderRadius: 1.5 }}
-                    imgProps={{
-                      onError: handleIconError,
-                      style: { objectFit: 'cover' },
+              {/* 网站图标 */}
+              <Box>
+                <Typography variant='body2' color='text.secondary' gutterBottom>
+                  图标 URL
+                </Typography>
+                <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center' }}>
+                  {iconPreview ? (
+                    <Avatar
+                      src={iconPreview}
+                      alt={formData.name || 'Icon Preview'}
+                      sx={{ width: 40, height: 40, borderRadius: 1.5 }}
+                      imgProps={{
+                        onError: handleIconError,
+                        style: { objectFit: 'cover' },
+                      }}
+                      variant='rounded'
+                    />
+                  ) : (
+                    <Avatar
+                      sx={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: 1.5,
+                        bgcolor: 'primary.light',
+                        color: 'primary.main',
+                        border: '1px solid',
+                        borderColor: 'primary.main',
+                      }}
+                      variant='rounded'
+                    >
+                      {fallbackIcon}
+                    </Avatar>
+                  )}
+
+                  <TextField
+                    id='icon'
+                    name='icon'
+                    fullWidth
+                    value={formData.icon || ''}
+                    onChange={handleIconChange}
+                    placeholder='https://example.com/icon.png'
+                    variant='outlined'
+                    size='small'
+                    InputProps={{
+                      endAdornment: (
+                        <InputAdornment position='end'>
+                          <IconButton
+                            onClick={() => {
+                              if (!formData.url) {
+                                // handleError("请先输入站点URL");
+                                return;
+                              }
+                              const domain = extractDomain(formData.url);
+                              if (domain) {
+                                const actualIconApi =
+                                  iconApi ||
+                                  'https://www.faviconextractor.com/favicon/{domain}?larger=true';
+                                const iconUrl = actualIconApi.replace('{domain}', domain);
+                                setFormData((prev) => ({
+                                  ...prev,
+                                  icon: iconUrl,
+                                }));
+                                setIconPreview(iconUrl);
+                              } else {
+                                // handleError("无法从URL中获取域名");
+                              }
+                            }}
+                            edge='end'
+                            title='自动获取图标'
+                          >
+                            <AutoFixHighIcon />
+                          </IconButton>
+                        </InputAdornment>
+                      ),
                     }}
-                    variant='rounded'
                   />
-                ) : (
-                  <Avatar
-                    sx={{
-                      width: 40,
-                      height: 40,
-                      borderRadius: 1.5,
-                      bgcolor: 'primary.light',
-                      color: 'primary.main',
-                      border: '1px solid',
-                      borderColor: 'primary.main',
-                    }}
-                    variant='rounded'
-                  >
-                    {fallbackIcon}
-                  </Avatar>
-                )}
-
-                <TextField
-                  id='icon'
-                  name='icon'
-                  fullWidth
-                  value={formData.icon || ''}
-                  onChange={handleIconChange}
-                  placeholder='https://example.com/icon.png'
-                  variant='outlined'
-                  size='small'
-                  InputProps={{
-                    endAdornment: (
-                      <InputAdornment position='end'>
-                        <IconButton
-                          onClick={() => {
-                            if (!formData.url) {
-                              // handleError("请先输入站点URL");
-                              return;
-                            }
-                            const domain = extractDomain(formData.url);
-                            if (domain) {
-                              const actualIconApi =
-                                iconApi ||
-                                'https://www.faviconextractor.com/favicon/{domain}?larger=true';
-                              const iconUrl = actualIconApi.replace('{domain}', domain);
-                              setFormData((prev) => ({
-                                ...prev,
-                                icon: iconUrl,
-                              }));
-                              setIconPreview(iconUrl);
-                            } else {
-                              // handleError("无法从URL中获取域名");
-                            }
-                          }}
-                          edge='end'
-                          title='自动获取图标'
-                        >
-                          <AutoFixHighIcon />
-                        </IconButton>
-                      </InputAdornment>
-                    ),
-                  }}
-                />
-              </Box>
-            </Box>
-
-            {/* 分组选择 */}
-            {groups.length > 0 && (
-              <FormControl fullWidth size='small'>
-                <InputLabel id='group-select-label'>所属分组</InputLabel>
-                <Select
-                  labelId='group-select-label'
-                  id='group_id'
-                  name='group_id'
-                  value={formData.group_id}
-                  label='所属分组'
-                  onChange={handleSelectChange}
-                >
-                  {groups.map((group) => (
-                    <MenuItem key={group.id} value={String(group.id)}>
-                      {group.name}
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
-            )}
-
-            {/* 网站描述 */}
-            <TextField
-              id='description'
-              name='description'
-              label='网站描述'
-              multiline
-              rows={2}
-              fullWidth
-              value={formData.description || ''}
-              onChange={handleChange}
-              placeholder='简短的网站描述'
-              variant='outlined'
-              size='small'
-            />
-
-            {/* 备注 */}
-            <TextField
-              id='notes'
-              name='notes'
-              label='备注'
-              multiline
-              rows={3}
-              fullWidth
-              value={formData.notes || ''}
-              onChange={handleChange}
-              placeholder='可选的私人备注'
-              variant='outlined'
-              size='small'
-            />
-
-            {/* 公开/私密开关 */}
-            <FormControlLabel
-              control={
-                <Switch
-                  checked={formData.is_public !== 0}
-                  onChange={(e) =>
-                    setFormData((prev) => ({
-                      ...prev,
-                      is_public: e.target.checked ? 1 : 0,
-                    }))
-                  }
-                  color='primary'
-                />
-              }
-              label={
-                <Box>
-                  <Typography variant='body1'>
-                    {formData.is_public !== 0 ? '公开站点' : '私密站点'}
-                  </Typography>
-                  <Typography variant='caption' color='text.secondary'>
-                    {formData.is_public !== 0
-                      ? '所有访客都可以看到此站点'
-                      : '只有管理员登录后才能看到此站点'}
-                  </Typography>
                 </Box>
-              }
-            />
-          </Stack>
-        </DialogContent>
+              </Box>
 
-        <DialogActions sx={{ px: 3, pb: 3, pt: 1, justifyContent: 'space-between' }}>
-          <Button
-            onClick={confirmDelete}
-            color='error'
-            variant='contained'
-            startIcon={<DeleteIcon />}
-          >
-            删除
-          </Button>
+              {/* 分组选择 */}
+              {groups.length > 0 && (
+                <FormControl fullWidth size='small'>
+                  <InputLabel id='group-select-label'>所属分组</InputLabel>
+                  <Select
+                    labelId='group-select-label'
+                    id='group_id'
+                    name='group_id'
+                    value={formData.group_id}
+                    label='所属分组'
+                    onChange={handleSelectChange}
+                  >
+                    {groups.map((group) => (
+                      <MenuItem key={group.id} value={String(group.id)}>
+                        {group.name}
+                      </MenuItem>
+                    ))}
+                  </Select>
+                </FormControl>
+              )}
 
-          <Box>
+              {/* 网站描述 */}
+              <TextField
+                id='description'
+                name='description'
+                label='网站描述'
+                multiline
+                rows={2}
+                fullWidth
+                value={formData.description || ''}
+                onChange={handleChange}
+                placeholder='简短的网站描述'
+                variant='outlined'
+                size='small'
+              />
+
+              {/* 备注 */}
+              <TextField
+                id='notes'
+                name='notes'
+                label='备注'
+                multiline
+                rows={3}
+                fullWidth
+                value={formData.notes || ''}
+                onChange={handleChange}
+                placeholder='可选的私人备注'
+                variant='outlined'
+                size='small'
+              />
+
+              {/* 公开/私密开关 */}
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={formData.is_public !== 0}
+                    onChange={(e) =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        is_public: e.target.checked ? 1 : 0,
+                      }))
+                    }
+                    color='primary'
+                  />
+                }
+                label={
+                  <Box>
+                    <Typography variant='body1'>
+                      {formData.is_public !== 0 ? '公开站点' : '私密站点'}
+                    </Typography>
+                    <Typography variant='caption' color='text.secondary'>
+                      {formData.is_public !== 0
+                        ? '所有访客都可以看到此站点'
+                        : '只有管理员登录后才能看到此站点'}
+                    </Typography>
+                  </Box>
+                }
+              />
+            </Stack>
+          </DialogContent>
+
+          <DialogActions sx={{ px: 3, pb: 3, pt: 1, justifyContent: 'space-between' }}>
             <Button
-              onClick={onClose}
-              color='inherit'
-              variant='outlined'
-              sx={{ mr: 1.5 }}
-              startIcon={<CancelIcon />}
+              onClick={confirmDelete}
+              color='error'
+              variant='contained'
+              startIcon={<DeleteIcon />}
             >
-              取消
+              删除
             </Button>
-            <Button type='submit' color='primary' variant='contained' startIcon={<SaveIcon />}>
-              保存
-            </Button>
-          </Box>
-        </DialogActions>
-      </form>
-    </Dialog>
+
+            <Box>
+              <Button
+                onClick={onClose}
+                color='inherit'
+                variant='outlined'
+                sx={{ mr: 1.5 }}
+                startIcon={<CancelIcon />}
+              >
+                取消
+              </Button>
+              <Button type='submit' color='primary' variant='contained' startIcon={<SaveIcon />}>
+                保存
+              </Button>
+            </Box>
+          </DialogActions>
+        </form>
+      </Dialog>
+
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        title='删除站点'
+        description={`确定要删除站点「${site.name}」吗？此操作不可恢复。`}
+        confirmLabel='删除'
+        destructive
+        onCancel={() => setConfirmDeleteOpen(false)}
+        onConfirm={() => {
+          setConfirmDeleteOpen(false);
+          if (site.id) onDelete(site.id);
+          onClose();
+        }}
+      />
+    </>
   );
 }

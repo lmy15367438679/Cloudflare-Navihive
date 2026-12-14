@@ -43,13 +43,13 @@ export function useData({ api, onError }: UseDataOptions) {
     [api, onError]
   );
 
-  // 更新站点
+  // 更新站点（静默刷新：不卸载页面触发骨架屏，保留当前滚动位置）
   const handleSiteUpdate = useCallback(
     async (updatedSite: Site) => {
       try {
         if (updatedSite.id) {
           await api.updateSite(updatedSite.id, updatedSite);
-          await fetchData();
+          await fetchData({ silent: true });
         }
       } catch (err) {
         onError('更新站点失败: ' + (err as Error).message);
@@ -63,7 +63,7 @@ export function useData({ api, onError }: UseDataOptions) {
     async (siteId: number) => {
       try {
         await api.deleteSite(siteId);
-        await fetchData();
+        await fetchData({ silent: true });
       } catch (err) {
         onError('删除站点失败: ' + (err as Error).message);
       }
@@ -76,7 +76,7 @@ export function useData({ api, onError }: UseDataOptions) {
     async (siteId: number, targetGroupId: number) => {
       try {
         await api.moveSiteToGroup(siteId, targetGroupId);
-        await fetchData();
+        await fetchData({ silent: true });
       } catch (err) {
         onError('移动站点失败: ' + (err as Error).message);
       }
@@ -90,7 +90,7 @@ export function useData({ api, onError }: UseDataOptions) {
       try {
         if (updatedGroup.id) {
           await api.updateGroup(updatedGroup.id, updatedGroup);
-          await fetchData();
+          await fetchData({ silent: true });
         }
       } catch (err) {
         onError('更新分组失败: ' + (err as Error).message);
@@ -104,7 +104,7 @@ export function useData({ api, onError }: UseDataOptions) {
     async (groupId: number) => {
       try {
         await api.deleteGroup(groupId);
-        await fetchData();
+        await fetchData({ silent: true });
       } catch (err) {
         onError('删除分组失败: ' + (err as Error).message);
       }
@@ -117,7 +117,7 @@ export function useData({ api, onError }: UseDataOptions) {
     async (group: Group) => {
       try {
         await api.createGroup(group);
-        await fetchData();
+        await fetchData({ silent: true });
       } catch (err) {
         onError('创建分组失败: ' + (err as Error).message);
       }
@@ -130,7 +130,7 @@ export function useData({ api, onError }: UseDataOptions) {
     async (site: Site) => {
       try {
         await api.createSite(site);
-        await fetchData();
+        await fetchData({ silent: true });
       } catch (err) {
         onError('创建站点失败: ' + (err as Error).message);
       }
@@ -138,12 +138,10 @@ export function useData({ api, onError }: UseDataOptions) {
     [api, fetchData, onError]
   );
 
-  // 导出数据
+  // 导出数据（保留分组 is_public，并用 Blob 下载避免大数据量触发 data: URI 长度限制）
   const handleExportData = useCallback(
     async (groups: GroupWithSites[], configs: Record<string, string>) => {
       try {
-        setLoading(true);
-
         const allSites: Site[] = [];
         groups.forEach((group) => {
           if (group.sites && group.sites.length > 0) {
@@ -156,6 +154,7 @@ export function useData({ api, onError }: UseDataOptions) {
             id: group.id,
             name: group.name,
             order_num: group.order_num,
+            is_public: group.is_public ?? 1,
           })),
           sites: allSites,
           configs,
@@ -164,17 +163,19 @@ export function useData({ api, onError }: UseDataOptions) {
         };
 
         const dataStr = JSON.stringify(exportData, null, 2);
-        const dataUri = 'data:application/json;charset=utf-8,' + encodeURIComponent(dataStr);
+        const blob = new Blob([dataStr], { type: 'application/json;charset=utf-8' });
+        const blobUrl = URL.createObjectURL(blob);
         const exportFileName = `导航站备份_${new Date().toISOString().slice(0, 10)}.json`;
 
         const linkElement = document.createElement('a');
-        linkElement.setAttribute('href', dataUri);
-        linkElement.setAttribute('download', exportFileName);
+        linkElement.href = blobUrl;
+        linkElement.download = exportFileName;
+        document.body.appendChild(linkElement);
         linkElement.click();
+        document.body.removeChild(linkElement);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
       } catch (err) {
         onError('导出数据失败: ' + (err instanceof Error ? err.message : '未知错误'));
-      } finally {
-        setLoading(false);
       }
     },
     [onError]
@@ -221,7 +222,7 @@ export function useData({ api, onError }: UseDataOptions) {
                 ].join('\n');
               }
 
-              await fetchData();
+              await fetchData({ silent: true });
               resolve({ success: true, message: summary });
             } catch (err) {
               reject(err);

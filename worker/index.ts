@@ -5,57 +5,70 @@ import {
   type Group,
   type Site,
   type Env,
+  type LinkCheckResult,
 } from '../src/API/http';
 
 /**
  * 简单的内存速率限制器
- * 注意: 这是基于单个 Worker 实例的内存限制
- * 生产环境建议使用 Cloudflare KV 实现跨实例的速率限制
+ * 注意: 这是基于单个 Worker 实例的内存限制，带自动过期清理防止内存无限增长
  */
 class SimpleRateLimiter {
   private requests: Map<string, { count: number; resetTime: number }> = new Map();
   private readonly maxRequests: number;
   private readonly windowMs: number;
+  private readonly maxEntries: number;
 
-  constructor(maxRequests: number = 5, windowMinutes: number = 15) {
+  constructor(maxRequests: number = 5, windowMinutes: number = 15, maxEntries: number = 1000) {
     this.maxRequests = maxRequests;
     this.windowMs = windowMinutes * 60 * 1000;
+    this.maxEntries = maxEntries;
+  }
+
+  private pruneExpired(now: number): void {
+    if (this.requests.size < this.maxEntries) return;
+    for (const [key, value] of this.requests.entries()) {
+      if (now > value.resetTime) {
+        this.requests.delete(key);
+      }
+    }
+    // 仍超上限则按插入顺序淘汰最旧条目
+    while (this.requests.size >= this.maxEntries) {
+      const oldestKey = this.requests.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.requests.delete(oldestKey);
+    }
   }
 
   /**
    * 检查是否超过速率限制
-   * @param identifier 唯一标识符 (如 IP 地址)
-   * @returns 如果允许请求返回 true,否则返回 false
    */
   check(identifier: string): boolean {
     const now = Date.now();
-    const record = this.requests.get(identifier);
+    this.pruneExpired(now);
 
-    // 清理过期记录
+    const record = this.requests.get(identifier);
     if (record && now > record.resetTime) {
       this.requests.delete(identifier);
     }
 
-    // 获取或创建记录
     const current = this.requests.get(identifier) || {
       count: 0,
       resetTime: now + this.windowMs,
     };
 
-    // 检查是否超限
     if (current.count >= this.maxRequests) {
       return false;
     }
 
-    // 增加计数
     current.count++;
     this.requests.set(identifier, current);
     return true;
   }
 
-  /**
-   * 获取剩余请求次数
-   */
+  reset(identifier: string): void {
+    this.requests.delete(identifier);
+  }
+
   getRemaining(identifier: string): number {
     const record = this.requests.get(identifier);
     if (!record || Date.now() > record.resetTime) {
@@ -270,26 +283,89 @@ function validateExportData(data: unknown): { valid: boolean; errors: string[] }
 
   return { valid: errors.length === 0, errors };
 }
+function isAllowedCorsOrigin(origin: string, requestUrl: URL): boolean {
+  if (origin === requestUrl.origin) return true;
+  try {
+    const parsed = new URL(origin);
+    // 允许本地开发端口访问本地 Worker
+    if (
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
+      (requestUrl.hostname === 'localhost' || requestUrl.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 function getCorsHeaders(request: Request): Record<string, string> {
   const origin = request.headers.get('Origin');
+  const requestUrl = new URL(request.url);
 
-  /**
-   * 修改逻辑：
-   * 书签脚本会在各种不同的域名下运行，因此我们无法预知所有 Origin。
-   * 为了兼容书签脚本，我们需要将请求的 origin 直接反射回去。
-   *
-   * 注意：由于下方设置了 'Access-Control-Allow-Credentials': 'true'，
-   * 所以这里绝对不能返回通配符 '*'，必须返回具体的域名。
-   */
-  const finalOrigin = origin || '*';
+  // 仅对同源或本地开发环境返回带凭据的 CORS 头，避免任意 Origin 反射 + Allow-Credentials 风险
+  if (origin && isAllowedCorsOrigin(origin, requestUrl)) {
+    return {
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Credentials': 'true',
+      'Access-Control-Max-Age': '86400',
+      Vary: 'Origin',
+    };
+  }
 
   return {
-    'Access-Control-Allow-Origin': finalOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Max-Age': '86400',
   };
+}
+
+/**
+ * 统一从 Cookie 或 Authorization Bearer 头提取认证 token
+ */
+function extractAuthToken(request: Request, allowBearer: boolean = true): string | null {
+  const cookieHeader = request.headers.get('Cookie');
+  if (cookieHeader) {
+    for (const part of cookieHeader.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      const key = part.slice(0, idx).trim();
+      if (key === 'auth_token') {
+        const value = part.slice(idx + 1).trim();
+        if (value) return value;
+      }
+    }
+  }
+
+  if (allowBearer) {
+    const authHeader = request.headers.get('Authorization');
+    if (authHeader) {
+      const [authType, headerToken] = authHeader.split(' ');
+      if (authType === 'Bearer' && headerToken) {
+        return headerToken;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * 构建 auth_token Set-Cookie 头（HTTPS 环境加 Secure，本地 HTTP 开发兼容）
+ */
+function buildAuthCookie(token: string, maxAge: number, isHttps: boolean): string {
+  const attrs = [
+    `auth_token=${token}`,
+    'HttpOnly',
+    'SameSite=Strict',
+    `Max-Age=${maxAge}`,
+    'Path=/',
+  ];
+  if (isHttps) attrs.push('Secure');
+  return attrs.join('; ');
 }
 
 /**
@@ -297,25 +373,67 @@ function getCorsHeaders(request: Request): Record<string, string> {
  */
 function createJsonResponse(data: unknown, request: Request, options: ResponseInit = {}): Response {
   const corsHeaders = getCorsHeaders(request);
+  const extraHeaders = (options.headers as Record<string, string>) || {};
+  const mergedVary = [corsHeaders.Vary, extraHeaders.Vary].filter(Boolean).join(', ');
 
   return Response.json(data, {
     ...options,
     headers: {
       ...corsHeaders,
-      ...(options.headers as Record<string, string>),
+      ...extraHeaders,
+      ...(mergedVary ? { Vary: mergedVary } : {}),
     },
   });
 }
 
 /**
  * 只读接口的缓存头（性能优化）：
- * - 未认证的访客请求：浏览器每次回源验证（max-age=0），但允许 Cloudflare
- *   边缘缓存 30s（s-maxage=30），同一波访客共享一次 D1 查询，显著降低
- *   数据库读压力与首屏等待。访客数据只含公开分组/站点，无隐私风险。
- * - 已认证请求：不走缓存（管理员改动后需立即可见，且响应含私有配置）。
+ * - 未认证的访客请求：浏览器每次回源验证（max-age=0），允许 Cloudflare 边缘缓存 30s，
+ *   并声明 Vary: Cookie, Authorization 防止与已认证响应串缓存。
+ * - 已认证请求：明确禁止共享/浏览器缓存私有数据。
  */
 function readCacheHeaders(isAuthenticated: boolean): Record<string, string> {
-  return isAuthenticated ? {} : { 'Cache-Control': 'public, max-age=0, s-maxage=30' };
+  return isAuthenticated
+    ? { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authorization' }
+    : { 'Cache-Control': 'public, max-age=0, s-maxage=30', Vary: 'Cookie, Authorization' };
+}
+
+/**
+ * 安全回源拉取图标：手动跟踪最多 3 次重定向并在每一跳校验 SSRF
+ */
+async function fetchIconSafely(initialUrl: string, signal: AbortSignal): Promise<Response> {
+  const MAX_REDIRECTS = 3;
+  let currentUrl = initialUrl;
+
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const parsed = new URL(currentUrl);
+    if (!['http:', 'https:'].includes(parsed.protocol) || isBlockedHost(parsed.hostname)) {
+      throw new Error('BLOCKED_HOST');
+    }
+
+    const res = await fetch(currentUrl, {
+      method: 'GET',
+      signal,
+      redirect: 'manual',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; Navihive/1.0; +https://navihive.dev)',
+        Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+      },
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('Location');
+      if (!location || hop === MAX_REDIRECTS) {
+        throw new Error('TOO_MANY_REDIRECTS');
+      }
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+
+    return res;
+  }
+
+  throw new Error('TOO_MANY_REDIRECTS');
 }
 
 /**
@@ -338,8 +456,9 @@ function createResponse(
 }
 
 export default {
-  async fetch(request: Request, env: Env) {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext) {
     const url = new URL(request.url);
+    const isHttps = url.protocol === 'https:';
 
     // 处理 CORS 预检请求
     if (request.method === 'OPTIONS') {
@@ -355,27 +474,149 @@ export default {
       const method = request.method;
 
       try {
-        const api = new NavigationAPI(env);
+        // ========== 无数据库前置路由（零 D1 查询） ==========
 
-        // 自动初始化数据库（幂等操作，已初始化则跳过）
-        // 确保 groups/sites/configs 表存在，避免查询时报 500
-        try {
-          await api.initDB();
-        } catch (initError) {
-          log({
-            level: 'warn',
-            message: '数据库自动初始化失败',
-            path: url.pathname,
-            method,
-            details: initError instanceof Error ? initError.message : initError,
+        // 已退役的接口直接返回 404
+        if (path === 'ai' || path.startsWith('ai/')) {
+          return createResponse('API路径不存在', request, { status: 404 });
+        }
+
+        // 图标代理路由 - 优先走 CF 边缘缓存，完全不触碰 D1
+        if (path === 'icon' && method === 'GET') {
+          const target = url.searchParams.get('url');
+          if (!target) {
+            return createResponse('缺少 url 参数', request, { status: 400 });
+          }
+
+          let parsedTarget: URL;
+          try {
+            parsedTarget = new URL(target);
+          } catch {
+            return createResponse('无效的图标 URL', request, { status: 400 });
+          }
+
+          if (!['http:', 'https:'].includes(parsedTarget.protocol)) {
+            return createResponse('不支持的协议', request, { status: 400 });
+          }
+
+          if (isBlockedHost(parsedTarget.hostname)) {
+            return createResponse('禁止访问的地址', request, { status: 403 });
+          }
+
+          const cache = (caches as unknown as { default: Cache }).default;
+          const cacheKey = new Request(
+            `https://${url.host}/api/icon?url=${encodeURIComponent(target)}`,
+            { method: 'GET' }
+          );
+
+          const cached = await cache.match(cacheKey);
+          if (cached) {
+            return cached;
+          }
+
+          try {
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 5000);
+            const upstream = await fetchIconSafely(target, controller.signal);
+            clearTimeout(timeoutId);
+
+            if (!upstream.ok) {
+              return createResponse('图标获取失败', request, { status: 404 });
+            }
+
+            const contentType = (
+              (upstream.headers.get('Content-Type') || '').split(';')[0] ?? ''
+            ).trim();
+            if (!contentType.startsWith('image/')) {
+              return createResponse('非图片内容', request, { status: 415 });
+            }
+
+            const contentLen = upstream.headers.get('Content-Length');
+            if (contentLen && parseInt(contentLen, 10) > 512 * 1024) {
+              return createResponse('图标过大', request, { status: 413 });
+            }
+
+            const body = await upstream.arrayBuffer();
+            if (body.byteLength > 512 * 1024) {
+              return createResponse('图标过大', request, { status: 413 });
+            }
+
+            const response = new Response(body, {
+              status: 200,
+              headers: {
+                'Content-Type': contentType || 'image/png',
+                'Cache-Control': 'public, max-age=86400, s-maxage=604800',
+                'Access-Control-Allow-Origin': '*',
+                // 防止外部 SVG 图标在同源打开时执行内嵌脚本（同源 XSS 防护）
+                'Content-Security-Policy':
+                  "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
+                'X-Content-Type-Options': 'nosniff',
+              },
+            });
+
+            const putPromise = cache.put(cacheKey, response.clone());
+            if (ctx) {
+              ctx.waitUntil(putPromise);
+            } else {
+              await putPromise;
+            }
+
+            return response;
+          } catch (iconError) {
+            if (iconError instanceof Error && iconError.message === 'BLOCKED_HOST') {
+              return createResponse('禁止访问的地址', request, { status: 403 });
+            }
+            return createResponse('图标获取失败', request, { status: 404 });
+          }
+        }
+
+        // 登出路由（无 DB 依赖）
+        if (path === 'logout' && method === 'POST') {
+          return createJsonResponse({ success: true, message: '登出成功' }, request, {
+            headers: {
+              'Set-Cookie': buildAuthCookie('', 0, isHttps),
+            },
           });
         }
 
-        // 登录路由 - 不需要验证
+        const api = new NavigationAPI(env);
 
+        // Fail-Closed：如果启用了认证但缺少 AUTH_SECRET，明确拒绝访问而非放开写权限
+        if (api.isAuthMisconfigured()) {
+          return createJsonResponse(
+            {
+              success: false,
+              message: '服务端认证配置不完整（缺少 AUTH_SECRET），请先完成密钥配置',
+            },
+            request,
+            { status: 503 }
+          );
+        }
+
+        // 认证启用状态检查端点（无 DB 依赖）
+        if (path === 'auth/enabled' && method === 'GET') {
+          const authEnabled = api.isAuthEnabled();
+          const guestAvailable = authEnabled && env.AUTH_REQUIRED_FOR_READ !== 'true';
+          return createJsonResponse({ enabled: authEnabled, guestAvailable }, request);
+        }
+
+        // 认证状态检查端点（无 DB 依赖）
+        if (path === 'auth/status' && method === 'GET') {
+          const token = extractAuthToken(request, false);
+          if (token && api.isAuthEnabled()) {
+            try {
+              const result = await api.verifyToken(token);
+              return createJsonResponse({ authenticated: result.valid }, request);
+            } catch {
+              return createJsonResponse({ authenticated: false }, request);
+            }
+          }
+          return createJsonResponse({ authenticated: false }, request);
+        }
+
+        // 登录路由（无 DB 依赖）
         if (path === 'login' && method === 'POST') {
           try {
-            // 速率限制检查
             const clientIP =
               request.headers.get('CF-Connecting-IP') ||
               request.headers.get('X-Forwarded-For') ||
@@ -397,13 +638,12 @@ export default {
                   message: '登录尝试次数过多，请稍后再试 (15分钟内最多5次)',
                 },
                 request,
-                { status: 429 } // 429 Too Many Requests
+                { status: 429 }
               );
             }
 
             const loginData = (await validateRequestBody(request)) as LoginInput;
 
-            // 验证登录数据
             const validation = validateLogin(loginData);
             if (!validation.valid) {
               return createJsonResponse(
@@ -418,20 +658,14 @@ export default {
 
             const result = await api.login(loginData as LoginRequest);
 
-            // 如果登录成功，设置 HttpOnly Cookie
             if (result.success && result.token) {
-              const maxAge = loginData.rememberMe ? 30 * 24 * 60 * 60 : 7 * 24 * 60 * 60;
+              loginRateLimiter.reset(clientIP);
+              // 与 JWT exp（24h / 30d）严格一致
+              const maxAge = loginData.rememberMe ? 30 * 24 * 60 * 60 : 24 * 60 * 60;
 
               return createJsonResponse({ success: true, message: result.message }, request, {
                 headers: {
-                  'Set-Cookie': [
-                    `auth_token=${result.token}`,
-                    'HttpOnly',
-                    'Secure',
-                    'SameSite=Strict',
-                    `Max-Age=${maxAge}`,
-                    'Path=/',
-                  ].join('; '),
+                  'Set-Cookie': buildAuthCookie(result.token, maxAge, isHttps),
                 },
               });
             }
@@ -449,226 +683,48 @@ export default {
           }
         }
 
-        // 登出路由
-        if (path === 'logout' && method === 'POST') {
-          return createJsonResponse({ success: true, message: '登出成功' }, request, {
-            headers: {
-              'Set-Cookie': [
-                'auth_token=',
-                'HttpOnly',
-                'Secure',
-                'SameSite=Strict',
-                'Max-Age=0',
-                'Path=/',
-              ].join('; '),
-            },
-          });
-        }
-
-        // 认证状态检查端点 - 检查当前用户是否已认证
-        if (path === 'auth/status' && method === 'GET') {
-          // 检查 Cookie 中的 token
-          const cookieHeader = request.headers.get('Cookie');
-          let token: string | null = null;
-
-          if (cookieHeader) {
-            const cookies = cookieHeader.split(';').reduce(
-              (acc, cookie) => {
-                const [key, value] = cookie.trim().split('=');
-                if (key && value) {
-                  acc[key] = value;
-                }
-                return acc;
-              },
-              {} as Record<string, string>
-            );
-
-            token = cookies['auth_token'] || null;
-          }
-
-          // 验证 token
-          if (token && api.isAuthEnabled()) {
-            try {
-              const result = await api.verifyToken(token);
-              return createJsonResponse({ authenticated: result.valid }, request);
-            } catch {
-              return createJsonResponse({ authenticated: false }, request);
-            }
-          }
-
-          // 没有 token 或认证未启用
-          return createJsonResponse({ authenticated: false }, request);
-        }
-
-        // 认证启用状态检查端点
-        // guestAvailable: 认证启用且 AUTH_REQUIRED_FOR_READ != 'true' 时，登录页提供「游客访问」入口
-        if (path === 'auth/enabled' && method === 'GET') {
-          const authEnabled = api.isAuthEnabled();
-          const guestAvailable = authEnabled && env.AUTH_REQUIRED_FOR_READ !== 'true';
-          return createJsonResponse({ enabled: authEnabled, guestAvailable }, request);
-        }
-
-        // 初始化数据库接口 - 不需要验证
+        // 初始化数据库接口（显式触发时强制校验）
         if (path === 'init' && method === 'GET') {
-          const initResult = await api.initDB();
+          const initResult = await api.initDB(true);
           if (initResult.alreadyInitialized) {
             return createResponse('数据库已经初始化过，无需重复初始化', request, { status: 200 });
           }
           return createResponse('数据库初始化成功', request, { status: 200 });
         }
 
-        // 图标代理路由 - 通过 CF 边缘缓存加速远程 favicon（公开只读，无需认证）
-        // 结合 Cloudflare 特性：所有站点图标统一由 CF 边缘 CDN 分发，二次访问零回源，
-        // 显著降低图标加载延迟与浏览器并发请求压力（配合前端 loading="lazy" 使用）
-        if (path === 'icon' && method === 'GET') {
-          const target = url.searchParams.get('url');
-          if (!target) {
-            return createResponse('缺少 url 参数', request, { status: 400 });
-          }
-
-          // 防 SSRF：只允许公网 http/https，拒绝本地/内网/保留地址
-          let parsedTarget: URL;
-          try {
-            parsedTarget = new URL(target);
-          } catch {
-            return createResponse('无效的图标 URL', request, { status: 400 });
-          }
-
-          if (!['http:', 'https:'].includes(parsedTarget.protocol)) {
-            return createResponse('不支持的协议', request, { status: 400 });
-          }
-
-          if (isBlockedHost(parsedTarget.hostname)) {
-            return createResponse('禁止访问的地址', request, { status: 403 });
-          }
-
-          // 使用 CF Workers 运行时提供的默认缓存（默认缓存即边缘缓存）
-          // 注：tsconfig 的 WebWorker lib 与 workers-types 合并后 CacheStorage 无 default 类型，
-          // 运行时实际可用，故显式断言
-          const cache = (caches as unknown as { default: Cache }).default;
-          const cacheKey = new Request(
-            `https://${url.host}/api/icon?url=${encodeURIComponent(target)}`,
-            { method: 'GET' }
-          );
-
-          // 1. 尝试命中 CF 边缘缓存
-          const cached = await cache.match(cacheKey);
-          if (cached) {
-            return cached;
-          }
-
-          // 2. 回源拉取（5s 超时，伪装浏览器 UA）
-          try {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 5000);
-
-            const upstream = await fetch(target, {
-              method: 'GET',
-              signal: controller.signal,
-              headers: {
-                'User-Agent': 'Mozilla/5.0 (compatible; Navihive/1.0; +https://navihive.dev)',
-                Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-              },
-            });
-            clearTimeout(timeoutId);
-
-            if (!upstream.ok) {
-              return createResponse('图标获取失败', request, { status: 404 });
-            }
-
-            const contentType = (
-              (upstream.headers.get('Content-Type') || '').split(';')[0] ?? ''
-            ).trim();
-            if (!contentType.startsWith('image/')) {
-              return createResponse('非图片内容', request, { status: 415 });
-            }
-
-            // 限制体积，favicon 正常远小于 512KB
-            const body = await upstream.arrayBuffer();
-            if (body.byteLength > 512 * 1024) {
-              return createResponse('图标过大', request, { status: 413 });
-            }
-
-            const response = new Response(body, {
-              status: 200,
-              headers: {
-                'Content-Type': contentType || 'image/png',
-                'Cache-Control': 'public, max-age=86400, s-maxage=604800',
-                'Access-Control-Allow-Origin': '*',
-              },
-            });
-
-            // 3. 写入 CF 边缘缓存（TTL 由上面 Cache-Control 的 s-maxage=604800 控制，即 7 天）
-            await cache.put(cacheKey, response.clone());
-
-            return response;
-          } catch {
-            return createResponse('图标获取失败', request, { status: 404 });
-          }
-        }
-
-        // 已退役的接口直接表现为不存在，不进入认证或业务路由。
-        if (path === 'ai' || path.startsWith('ai/')) {
-          return createResponse('API路径不存在', request, { status: 404 });
+        // 自动初始化数据库（同 Isolate 内仅执行一次，已初始化后续请求零 D1 开销）
+        try {
+          await api.initDB();
+        } catch (initError) {
+          log({
+            level: 'warn',
+            message: '数据库自动初始化失败',
+            path: url.pathname,
+            method,
+            details: initError instanceof Error ? initError.message : initError,
+          });
         }
 
         // 验证中间件 - 条件认证
-        let isAuthenticated = false; // 记录认证状态
+        let isAuthenticated = !api.isAuthEnabled(); // 未启用认证时视为管理员态
 
         if (api.isAuthEnabled()) {
           const requestPath = `/api/${path}`;
 
-          // 检查是否为只读路由且免认证已启用
           const isReadOnlyRoute = READ_ONLY_ROUTES.some(
             (route) => route.method === method && route.path === requestPath
           );
 
           const shouldRequireAuth = !isReadOnlyRoute || env.AUTH_REQUIRED_FOR_READ === 'true';
+          const token = extractAuthToken(request, true);
 
-          // 总是检查 token（如果存在）
-          const cookieHeader = request.headers.get('Cookie');
-          let token: string | null = null;
-
-          if (cookieHeader) {
-            const cookies = cookieHeader.split(';').reduce(
-              (acc, cookie) => {
-                const [key, value] = cookie.trim().split('=');
-                if (key) {
-                  acc[key] = value || '';
-                }
-                return acc;
-              },
-              {} as Record<string, string>
-            );
-
-            token = cookies['auth_token'] || null;
-          }
-
-          // 如果 Cookie 中没有，尝试从 Authorization 头读取（向后兼容）
-          if (!token) {
-            const authHeader = request.headers.get('Authorization');
-            if (authHeader) {
-              const [authType, headerToken] = authHeader.split(' ');
-              if (authType === 'Bearer' && headerToken) {
-                token = headerToken;
-              }
-            }
-          }
-
-          // 如果有 token，验证它
           if (token) {
             try {
               const verifyResult = await api.verifyToken(token);
               if (verifyResult.valid) {
-                isAuthenticated = true; // 认证成功
-                log({
-                  timestamp: new Date().toISOString(),
-                  level: 'info',
-                  message: `已认证用户访问: ${method} ${requestPath}`,
-                });
+                isAuthenticated = true;
               }
             } catch (error) {
-              // Token 验证失败，保持 isAuthenticated = false
               log({
                 timestamp: new Date().toISOString(),
                 level: 'warn',
@@ -678,7 +734,6 @@ export default {
             }
           }
 
-          // 如果需要强制认证但未认证，返回 401
           if (shouldRequireAuth && !isAuthenticated) {
             return createResponse('请先登录', request, {
               status: 401,
@@ -687,37 +742,12 @@ export default {
               },
             });
           }
-
-          // 记录访客访问（只读路由且未认证）
-          if (isReadOnlyRoute && !isAuthenticated) {
-            log({
-              timestamp: new Date().toISOString(),
-              level: 'info',
-              message: `访客模式访问: ${method} ${requestPath}`,
-            });
-          }
         }
 
         // 路由匹配
-        // GET /api/groups-with-sites 获取所有分组及其站点 (优化 N+1 查询)
+        // GET /api/groups-with-sites 获取所有分组及其站点 (SQL 层直接下推公开过滤)
         if (path === 'groups-with-sites' && method === 'GET') {
-          const groupsWithSites = await api.getGroupsWithSites();
-
-          // 根据认证状态过滤数据
-          if (!isAuthenticated) {
-            // 未认证用户只能看到公开分组下的公开站点
-            // 使用 !== 0 判断，兼容 NULL 值（NULL 视为公开）
-            const filteredGroups = groupsWithSites
-              .filter((group) => group.is_public !== 0)
-              .map((group) => ({
-                ...group,
-                sites: group.sites.filter((site) => site.is_public !== 0),
-              }));
-            return createJsonResponse(filteredGroups, request, {
-              headers: readCacheHeaders(isAuthenticated),
-            });
-          }
-
+          const groupsWithSites = await api.getGroupsWithSites(!isAuthenticated);
           return createJsonResponse(groupsWithSites, request, {
             headers: readCacheHeaders(isAuthenticated),
           });
@@ -1132,10 +1162,33 @@ export default {
 
         // 配置相关API
         else if (path === 'configs' && method === 'GET') {
-          const configs = await api.getConfigs();
+          const configs = await api.getConfigs(!isAuthenticated);
           return createJsonResponse(configs, request, {
             headers: readCacheHeaders(isAuthenticated),
           });
+        } else if (path === 'configs' && method === 'PUT') {
+          const data = (await validateRequestBody(request)) as Record<string, unknown>;
+          if (!data || typeof data !== 'object' || Array.isArray(data)) {
+            return createJsonResponse({ success: false, message: '配置数据必须是对象' }, request, {
+              status: 400,
+            });
+          }
+          const entries: Array<[string, string]> = [];
+          for (const [k, v] of Object.entries(data)) {
+            if (!k || k === 'DB_INITIALIZED' || k === 'DB_SCHEMA_VERSION' || k.startsWith('ai.')) {
+              continue;
+            }
+            if (typeof v !== 'string') {
+              return createJsonResponse(
+                { success: false, message: `配置项 ${k} 的值必须是字符串` },
+                request,
+                { status: 400 }
+              );
+            }
+            entries.push([k, v]);
+          }
+          const result = await api.batchSetConfigs(entries);
+          return createJsonResponse({ success: result }, request);
         } else if (path.startsWith('configs/') && method === 'GET') {
           const key = path.substring('configs/'.length);
           const value = await api.getConfig(key);
@@ -1534,18 +1587,7 @@ interface ExecutionContext {
 // ========== 新增辅助函数 ==========
 
 /**
- * 链接检测结果接口
- */
-interface LinkCheckResult {
-  url: string;
-  status: 'ok' | 'redirect' | 'error' | 'timeout';
-  statusCode?: number;
-  error?: string;
-  duration?: number;
-}
-
-/**
- * 并发检测链接可用性（限制并发数）
+ * 并发检测链接可用性（限制并发数 + SSRF 防护）
  */
 async function checkLinksConcurrent(
   urls: string[],
@@ -1558,6 +1600,19 @@ async function checkLinksConcurrent(
     while (queue.length > 0) {
       const url = queue.shift();
       if (!url) continue;
+
+      // SSRF 防护：只允许公网 http/https
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        results.push({ url, status: 'error', error: '无效的 URL 格式' });
+        continue;
+      }
+      if (!['http:', 'https:'].includes(parsed.protocol) || isBlockedHost(parsed.hostname)) {
+        results.push({ url, status: 'error', error: '不允许检测本地或内网地址' });
+        continue;
+      }
 
       const startTime = Date.now();
       try {

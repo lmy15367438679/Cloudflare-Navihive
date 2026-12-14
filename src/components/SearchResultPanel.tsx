@@ -16,11 +16,9 @@ import {
   Box,
   Divider,
 } from '@mui/material';
-import {
-  Language as LanguageIcon,
-  Folder as FolderIcon,
-  SearchOff as SearchOffIcon,
-} from '@mui/icons-material';
+import LanguageIcon from '@mui/icons-material/Language';
+import FolderIcon from '@mui/icons-material/Folder';
+import SearchOffIcon from '@mui/icons-material/SearchOff';
 import type { SearchResultItem } from '../utils/search';
 
 interface SearchResultPanelProps {

@@ -3,6 +3,7 @@ import { Site, Group } from '../API/http';
 import SiteCard from './SiteCard';
 import { GroupWithSites } from '../types';
 import EditGroupDialog from './EditGroupDialog';
+import ConfirmDialog from './ConfirmDialog';
 import { useContextMenu } from './useContextMenu';
 import { ContextMenuPopper } from './ContextMenu';
 import { groupContextActions } from './ContextMenuActions';
@@ -21,7 +22,7 @@ import {
   SortableContext,
   useSortable,
   sortableKeyboardCoordinates,
-  horizontalListSortingStrategy,
+  rectSortingStrategy,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 // 引入Material UI组件
@@ -42,6 +43,7 @@ import AddIcon from '@mui/icons-material/Add';
 import EditIcon from '@mui/icons-material/Edit';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import DragIndicatorIcon from '@mui/icons-material/DragIndicator';
+import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 
 // 更新组件属性接口
 interface GroupCardProps {
@@ -110,8 +112,9 @@ const GroupCard = memo(function GroupCard({
   useEffect(() => {
     setSites(group.sites);
   }, [group.sites]);
-  // 添加编辑弹窗的状态
+  // 添加编辑弹窗与删除确认弹窗状态
   const [editDialogOpen, setEditDialogOpen] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   // 添加提示消息状态
   const [snackbarOpen, setSnackbarOpen] = useState(false);
   const [snackbarMessage, setSnackbarMessage] = useState('');
@@ -248,7 +251,7 @@ const GroupCard = memo(function GroupCard({
         >
           <SortableContext
             items={sitesToRender.map((site) => `site-${site.id}`)}
-            strategy={horizontalListSortingStrategy}
+            strategy={rectSortingStrategy}
           >
             <Box sx={{ width: '100%' }}>
               <Box
@@ -265,14 +268,14 @@ const GroupCard = memo(function GroupCard({
                     className='group-site-item'
                     sx={{
                       width: {
-                        xs: '50%',
+                        xs: '100%',
                         sm: '50%',
-                        md: '25%',
+                        md: '33.33%',
                         lg: '25%',
-                        xl: '25%',
+                        xl: '20%',
                       },
-                      padding: 1, // 内部间距，更均匀的分布
-                      boxSizing: 'border-box', // 确保padding不影响宽度计算
+                      padding: 1, // 与浏览态列宽保持一致，防止点击排序瞬间布局跳动
+                      boxSizing: 'border-box',
                     }}
                   >
                     <SiteCard
@@ -450,7 +453,7 @@ const GroupCard = memo(function GroupCard({
                     ml: -0.75,
                     color: 'var(--text-tertiary)',
                     cursor: isGroupDragging ? 'grabbing' : 'grab',
-                    opacity: isGroupDragging ? 1 : 0,
+                    opacity: isGroupDragging ? 1 : 0.35,
                     transition: 'opacity 140ms ease, color 140ms ease',
                     touchAction: 'none',
                     '&:hover, &:focus-visible': {
@@ -459,7 +462,7 @@ const GroupCard = memo(function GroupCard({
                       bgcolor: 'var(--color-accent-dim)',
                     },
                     '@media (hover: none), (pointer: coarse)': {
-                      opacity: 0.5,
+                      opacity: 0.6,
                     },
                   }}
                 >
@@ -472,6 +475,7 @@ const GroupCard = memo(function GroupCard({
             size='small'
             className='collapse-icon'
             onClick={handleToggleCollapse}
+            aria-expanded={!isCollapsed}
             sx={{
               width: 36,
               height: 36,
@@ -487,7 +491,16 @@ const GroupCard = memo(function GroupCard({
           <Typography
             variant='h6'
             component='h2'
+            role='button'
+            tabIndex={0}
+            aria-expanded={!isCollapsed}
             onClick={handleToggleCollapse}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                handleToggleCollapse();
+              }
+            }}
             sx={{
               fontFamily: 'var(--font-heading)',
               fontSize: { xs: '0.95rem', sm: '1rem' },
@@ -497,14 +510,22 @@ const GroupCard = memo(function GroupCard({
               color: 'var(--text-primary)',
               cursor: 'pointer',
               minWidth: 0,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 0.75,
             }}
           >
-            {group.name}
+            <span>{group.name}</span>
+            {viewMode === 'edit' && group.is_public === 0 && (
+              <Tooltip title='私密分组（仅管理员可见）'>
+                <LockOutlinedIcon sx={{ fontSize: 15, color: 'var(--text-tertiary)' }} />
+              </Tooltip>
+            )}
             <Typography
               component='span'
               variant='body2'
+              className='tabular-nums'
               sx={{
-                ml: 1,
                 fontFamily: 'var(--font-body)',
                 color: 'var(--text-tertiary)',
                 fontSize: '12px',
@@ -596,38 +617,49 @@ const GroupCard = memo(function GroupCard({
         {renderSites()}
       </Collapse>
 
-      {/* 编辑分组弹窗 */}
-      {onUpdateGroup && onDeleteGroup && (
+      {/* 编辑分组弹窗（按需挂载） */}
+      {editDialogOpen && onUpdateGroup && onDeleteGroup && (
         <EditGroupDialog
           open={editDialogOpen}
           group={group}
           onClose={() => setEditDialogOpen(false)}
           onSave={handleUpdateGroup}
+          onDelete={handleDeleteGroup}
         />
       )}
 
-      {/* 分组右键菜单 */}
-      {viewMode === 'edit' && (
+      {/* 分组右键菜单（按需挂载） */}
+      {viewMode === 'edit' && ctxPosition && (
         <ContextMenuPopper
           position={ctxPosition}
           onClose={closeCtx}
-          actions={groupContextActions(() => {
-            if (
-              group.id &&
-              window.confirm(`确定删除分组「${group.name}」？\n此分组下的所有站点也将被删除。`)
-            ) {
-              handleDeleteGroup(group.id);
-            }
-          })}
+          actions={groupContextActions(() => setDeleteConfirmOpen(true))}
         />
       )}
 
-      {/* 提示消息 */}
-      <Snackbar open={snackbarOpen} autoHideDuration={6000} onClose={handleCloseSnackbar}>
-        <Alert onClose={handleCloseSnackbar} severity='info' sx={{ width: '100%' }}>
-          {snackbarMessage}
-        </Alert>
-      </Snackbar>
+      {deleteConfirmOpen && (
+        <ConfirmDialog
+          open={deleteConfirmOpen}
+          title='删除分组'
+          description={`确定删除分组「${group.name}」？\n此分组下的所有站点也将被永久删除。`}
+          confirmLabel='删除'
+          destructive
+          onCancel={() => setDeleteConfirmOpen(false)}
+          onConfirm={() => {
+            setDeleteConfirmOpen(false);
+            if (group.id) handleDeleteGroup(group.id);
+          }}
+        />
+      )}
+
+      {/* 提示消息（仅打开时挂载） */}
+      {snackbarOpen && (
+        <Snackbar open={snackbarOpen} autoHideDuration={6000} onClose={handleCloseSnackbar}>
+          <Alert onClose={handleCloseSnackbar} severity='info' sx={{ width: '100%' }}>
+            {snackbarMessage}
+          </Alert>
+        </Snackbar>
+      )}
     </Paper>
   );
 });

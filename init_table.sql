@@ -32,5 +32,14 @@ CREATE TABLE IF NOT EXISTS configs (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 创建索引提升查询性能
+CREATE INDEX IF NOT EXISTS idx_groups_order ON groups(order_num);
+CREATE INDEX IF NOT EXISTS idx_groups_is_public ON groups(is_public);
+CREATE INDEX IF NOT EXISTS idx_sites_group_id ON sites(group_id);
+CREATE INDEX IF NOT EXISTS idx_sites_group_order ON sites(group_id, order_num);
+CREATE INDEX IF NOT EXISTS idx_sites_group_url ON sites(group_id, url);
+CREATE INDEX IF NOT EXISTS idx_sites_is_public ON sites(is_public);
+
 -- 设置初始化标志
-INSERT INTO configs (key, value) VALUES ('DB_INITIALIZED', 'true');
+INSERT OR IGNORE INTO configs (key, value) VALUES ('DB_INITIALIZED', 'true');
+INSERT OR IGNORE INTO configs (key, value) VALUES ('DB_SCHEMA_VERSION', '2');

@@ -22,14 +22,12 @@ import {
   Chip,
   CircularProgress,
 } from '@mui/material';
-import {
-  Search as SearchIcon,
-  Close as CloseIcon,
-  TravelExplore as GlobalIcon,
-  HomeWork as LocalIcon,
-  ExpandMore as ExpandMoreIcon,
-  Check as CheckIcon,
-} from '@mui/icons-material';
+import SearchIcon from '@mui/icons-material/Search';
+import CloseIcon from '@mui/icons-material/Close';
+import GlobalIcon from '@mui/icons-material/TravelExplore';
+import LocalIcon from '@mui/icons-material/HomeWork';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
+import CheckIcon from '@mui/icons-material/Check';
 import SearchResultPanel from './SearchResultPanel';
 import { searchInternal, type SearchResultItem } from '../utils/search';
 import {
@@ -419,7 +417,7 @@ const SearchBox: React.FC<SearchBoxProps> = ({ groups, sites, onInternalResultCl
 
           {/* 搜索输入框 — WAI-ARIA combobox 模式 */}
           <InputBase
-            ref={inputRef}
+            inputRef={inputRef}
             placeholder={
               mode === 'internal'
                 ? '搜索站点、分组...'

@@ -1,20 +1,18 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } from 'react';
 
 import { NavigationClient } from './API/client';
 import { MockNavigationClient } from './API/mock';
 import { Site, Group } from './API/http';
 import { GroupWithSites } from './types';
 import GroupCard from './components/GroupCard';
+import SiteCard from './components/SiteCard';
 import VirtualizedGroupList, {
   VirtualizedGroupListHandle,
 } from './components/VirtualizedGroupList';
 import LoginForm from './components/LoginForm';
-import LinkChecker from './components/NewFeatures/LinkChecker';
-import BookmarkletGuide from './components/NewFeatures/BookmarkletGuide';
-import BookmarkletAddPanel from './components/NewFeatures/BookmarkletAddPanel';
-import BatchMoveDialog from './components/NewFeatures/BatchMoveDialog';
-import EnhancedSettings from './components/NewFeatures/EnhancedSettings';
 import LoadingSkeleton from './components/LoadingSkeleton';
+import EmptyState from './components/EmptyState';
+import SearchDialog from './components/SearchDialog';
 import { sanitizeCSS, isSecureUrl, extractDomain } from './utils/url';
 import { SearchResultItem } from './utils/search';
 import { useAuth } from './hooks/useAuth';
@@ -23,9 +21,16 @@ import { useSearchShortcut } from './hooks/useSearchShortcut';
 import AppLayout from './components/Layout/AppLayout';
 import Sidebar from './components/Layout/Sidebar';
 import TopBar from './components/Layout/TopBar';
-import PerformanceMonitor from './components/PerformanceMonitor';
-import DebugLog from './components/NewFeatures/DebugLog';
 import './App.css';
+
+// 按需懒加载低频管理弹窗与诊断浮层，减小首屏 JS 体积
+const LinkChecker = lazy(() => import('./components/NewFeatures/LinkChecker'));
+const BookmarkletGuide = lazy(() => import('./components/NewFeatures/BookmarkletGuide'));
+const BookmarkletAddPanel = lazy(() => import('./components/NewFeatures/BookmarkletAddPanel'));
+const BatchMoveDialog = lazy(() => import('./components/NewFeatures/BatchMoveDialog'));
+const EnhancedSettings = lazy(() => import('./components/NewFeatures/EnhancedSettings'));
+const PerformanceMonitor = lazy(() => import('./components/PerformanceMonitor'));
+const DebugLog = lazy(() => import('./components/NewFeatures/DebugLog'));
 import {
   DndContext,
   closestCenter,
@@ -119,10 +124,17 @@ function App() {
 
   const theme = useMemo(() => createAppTheme(darkMode), [darkMode]);
 
-  const toggleTheme = () => {
-    setDarkMode(!darkMode);
-    localStorage.setItem('theme', !darkMode ? 'dark' : 'light');
-  };
+  const toggleTheme = useCallback(() => {
+    setDarkMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('theme', next ? 'dark' : 'light');
+      } catch {
+        // 忽略隐私模式存储限制
+      }
+      return next;
+    });
+  }, []);
 
   // ========== 本地收藏（置顶） ==========
   // 浏览模式的本地收藏：仅存本机 localStorage，不落库、不影响其他访客/管理员数据。
@@ -182,10 +194,8 @@ function App() {
     });
   }, []);
 
-  // ========== 全局搜索快捷键（⌘K / Ctrl+K / /） ==========
-  // 逻辑集中在 hooks/useSearchShortcut.ts：顶层捕获阶段拦截 + CustomEvent 解耦，
-  // 侧栏展开后延迟一帧再派发聚焦（见该文件头部说明）。
-  useSearchShortcut();
+  // ========== 全局搜索 Command Palette（⌘K / Ctrl+K / /） ==========
+  const [openSearch, setOpenSearch] = useState(false);
 
   // ========== 错误提示 ==========
   const [snackbarOpen, setSnackbarOpen] = useState(false);
@@ -235,19 +245,18 @@ function App() {
   } = useAuth({
     api,
     onLoginSuccess: async () => {
-      await fetchData();
-      await fetchConfigs();
+      await Promise.all([fetchData(), fetchConfigs()]);
     },
     onLogout: async () => {
-      await fetchData();
-      await fetchConfigs();
+      await Promise.all([fetchData(), fetchConfigs()]);
     },
   });
 
-  // ========== 排序 ==========
+  // ========== 排序与视图 ==========
   const [sortMode, setSortMode] = useState<SortMode>(SortMode.None);
   const [currentSortingGroupId, setCurrentSortingGroupId] = useState<number | null>(null);
   const [activeGroupId, setActiveGroupId] = useState<number | null>(null);
+  const [isFavoritesView, setIsFavoritesView] = useState(false);
 
   // 选中分组的“自动展开”信号：每次点击侧栏分组/搜索结果时携带新时间戳，
   // 对应 GroupCard 收到后自动展开（即使该组此前被折叠）
@@ -269,6 +278,7 @@ function App() {
 
   const handleSidebarGroupClick = useCallback(
     (groupId: number) => {
+      setIsFavoritesView(false);
       setActiveGroupId(groupId);
       setExpandSignal({ id: groupId, n: Date.now() });
       scrollToGroup(groupId);
@@ -277,13 +287,21 @@ function App() {
   );
 
   const handleShowAllGroups = useCallback(() => {
+    setIsFavoritesView(false);
     setActiveGroupId(null);
     setExpandSignal(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
+  const handleShowFavorites = useCallback(() => {
+    setIsFavoritesView(true);
+    setActiveGroupId(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
   const handleSearchResultClick = useCallback(
     (result: SearchResultItem) => {
+      setIsFavoritesView(false);
       if (result.type === 'group') {
         setActiveGroupId(result.id);
         setExpandSignal({ id: result.id, n: Date.now() });
@@ -321,7 +339,7 @@ function App() {
         }));
         const result = await api.updateSiteOrder(siteOrders);
         if (result) {
-          await fetchData();
+          await fetchData({ silent: true });
         } else {
           throw new Error('站点排序更新失败');
         }
@@ -382,30 +400,65 @@ function App() {
   // ========== 配置 ==========
   const [configs, setConfigs] = useState<Record<string, string>>(DEFAULT_CONFIGS);
 
-  const fetchConfigs = async () => {
+  const fetchConfigs = useCallback(async () => {
     try {
       const configsData = await api.getConfigs();
       setConfigs({ ...DEFAULT_CONFIGS, ...configsData });
     } catch {
       // 使用默认配置
     }
-  };
+  }, []);
 
-  // ========== 自动分组：按 URL 域名归入同名分组 ==========
+  // 搜索框总开关 + 访客开关（侧栏入口、TopBar 按钮、⌘K 快捷键统一复用）
+  const showSearchBox =
+    configs['site.searchBoxEnabled'] !== 'false' &&
+    (isAuthenticated || configs['site.searchBoxGuestEnabled'] !== 'false');
+
+  const handleOpenSearch = useCallback(() => {
+    if (showSearchBox) {
+      setOpenSearch(true);
+    }
+  }, [showSearchBox]);
+
+  useSearchShortcut(handleOpenSearch);
+
+  // 派生集合（useMemo 避免每次渲染重复 flatMap）
+  const allSites = useMemo(() => groups.flatMap((g) => g.sites || []), [groups]);
+
+  const favoriteSites = useMemo(
+    () => allSites.filter((s) => s.id !== undefined && favoriteIds.has(s.id)),
+    [allSites, favoriteIds]
+  );
+
+  // 如果清空了全部收藏且当前处于收藏视图，自动切回全部站点
+  useEffect(() => {
+    if (isFavoritesView && favoriteSites.length === 0) {
+      setIsFavoritesView(false);
+    }
+  }, [isFavoritesView, favoriteSites.length]);
+
+  const currentViewLabel = useMemo(() => {
+    if (isFavoritesView) return '我的收藏';
+    if (activeGroupId === null) return '全部站点';
+    return groups.find((g) => g.id === activeGroupId)?.name || '导航分组';
+  }, [isFavoritesView, activeGroupId, groups]);
+
+  // ========== 自动分组：按 URL 域名归入同名分组（使用 batchMoveSites 批量提交） ==========
   const handleAutoGroup = useCallback(async (): Promise<string> => {
     try {
-      // 1. 汇总每个域名下的站点，同名分组直接复用，否则标记后续新建
-      const domainToSites = new Map<string, number[]>();
+      // 1. 汇总每个域名下的站点（记录当前 group_id 以便跳过已在目标组的站点）
+      const domainToSites = new Map<string, Array<{ id: number; groupId: number }>>();
       for (const g of groups) {
         for (const s of g.sites ?? []) {
-          if (!s.url) continue;
+          if (!s.url || s.id === undefined) continue;
           const domain = extractDomain(s.url)
             ?.replace(/^www\./, '')
             .toLowerCase();
           if (!domain) continue;
           const list = domainToSites.get(domain);
-          if (list) list.push(s.id as number);
-          else domainToSites.set(domain, [s.id as number]);
+          const item = { id: s.id, groupId: s.group_id };
+          if (list) list.push(item);
+          else domainToSites.set(domain, [item]);
         }
       }
 
@@ -413,8 +466,8 @@ function App() {
       let created = 0;
       let moved = 0;
 
-      // 2. 逐个域名整理：优先复用同名分组，没有则创建新分组
-      for (const [domain, siteIds] of domainToSites) {
+      // 2. 逐域名批量移动：复用同名分组，没有则新建，并用单次 batchMoveSites 替代逐条请求
+      for (const [domain, items] of domainToSites) {
         let targetGroupId = groupNameToId.get(domain) ?? null;
         if (targetGroupId == null) {
           const newGroup = await api.createGroup({
@@ -424,15 +477,18 @@ function App() {
           });
           if (!newGroup.id) throw new Error('创建分组返回缺少 id');
           targetGroupId = newGroup.id;
+          groupNameToId.set(domain, targetGroupId);
           created++;
         }
-        for (const siteId of siteIds) {
-          await api.moveSiteToGroup(siteId, targetGroupId);
-          moved++;
+
+        const idsToMove = items.filter((item) => item.groupId !== targetGroupId).map((i) => i.id);
+        if (idsToMove.length > 0) {
+          await api.batchMoveSites(idsToMove, targetGroupId);
+          moved += idsToMove.length;
         }
       }
 
-      await fetchData();
+      await fetchData({ silent: true });
       return `已按域名自动整理 ${moved} 个站点，新建 ${created} 个分组`;
     } catch (error) {
       throw new Error((error as Error).message || '自动分组失败');
@@ -442,6 +498,8 @@ function App() {
   // ========== 新增分组/站点对话框 ==========
   const [openAddGroup, setOpenAddGroup] = useState(false);
   const [openAddSite, setOpenAddSite] = useState(false);
+  const [submittingGroup, setSubmittingGroup] = useState(false);
+  const [submittingSite, setSubmittingSite] = useState(false);
   const [newGroup, setNewGroup] = useState<Partial<Group>>({
     name: '',
     order_num: 0,
@@ -458,10 +516,10 @@ function App() {
     is_public: 1,
   });
 
-  const handleOpenAddGroup = () => {
+  const handleOpenAddGroup = useCallback(() => {
     setNewGroup({ name: '', order_num: groups.length, is_public: 1 });
     setOpenAddGroup(true);
-  };
+  }, [groups.length]);
 
   const handleCloseAddGroup = () => setOpenAddGroup(false);
 
@@ -469,14 +527,21 @@ function App() {
     setNewGroup({ ...newGroup, [e.target.name]: e.target.value });
   };
 
-  const handleCreateGroupClick = async () => {
-    if (!newGroup.name) {
+  const handleCreateGroupClick = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (submittingGroup) return;
+    if (!newGroup.name?.trim()) {
       handleError('分组名称不能为空');
       return;
     }
-    await handleCreateGroup(newGroup as Group);
-    handleCloseAddGroup();
-    setNewGroup({ name: '', order_num: 0 });
+    setSubmittingGroup(true);
+    try {
+      await handleCreateGroup({ ...newGroup, name: newGroup.name.trim() } as Group);
+      handleCloseAddGroup();
+      setNewGroup({ name: '', order_num: 0, is_public: 1 });
+    } finally {
+      setSubmittingGroup(false);
+    }
   };
 
   const handleOpenAddSite = useCallback(
@@ -557,13 +622,24 @@ function App() {
     setNewSite({ ...newSite, [e.target.name]: e.target.value });
   };
 
-  const handleCreateSiteClick = async () => {
-    if (!newSite.name || !newSite.url) {
+  const handleCreateSiteClick = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (submittingSite) return;
+    if (!newSite.name?.trim() || !newSite.url?.trim()) {
       handleError('站点名称和URL不能为空');
       return;
     }
-    await handleCreateSite(newSite as Site);
-    handleCloseAddSite();
+    setSubmittingSite(true);
+    try {
+      await handleCreateSite({
+        ...newSite,
+        name: newSite.name.trim(),
+        url: newSite.url.trim(),
+      } as Site);
+      handleCloseAddSite();
+    } finally {
+      setSubmittingSite(false);
+    }
   };
 
   // ========== 导入导出 ==========
@@ -647,25 +723,31 @@ function App() {
     setCurrentSortingGroupId(null);
   }, []);
 
-  useEffect(() => {
-    document.title = configs['site.title'] || '导航站';
-  }, [configs]);
+  const siteTitle = configs['site.title'] || '导航站';
+  const customCss = configs['site.customCss'] || '';
+  const cardAnimation = configs['site.cardAnimation'];
+  const smoothScroll = configs['site.smoothScroll'];
+  const reduceMotion = configs['site.reduceMotion'];
+  const compactMode = configs['site.compactMode'];
+  const glassEffect = configs['site.glassEffect'];
 
   useEffect(() => {
-    const customCss = configs['site.customCss'];
+    document.title = siteTitle;
+  }, [siteTitle]);
+
+  useEffect(() => {
     let styleElement = document.getElementById('custom-style');
     if (!styleElement) {
       styleElement = document.createElement('style');
       styleElement.id = 'custom-style';
       document.head.appendChild(styleElement);
     }
-    const sanitized = sanitizeCSS(customCss || '');
-    styleElement.textContent = sanitized;
+    styleElement.textContent = sanitizeCSS(customCss);
     return () => {
       const el = document.getElementById('custom-style');
       if (el) el.remove();
     };
-  }, [configs]);
+  }, [customCss]);
 
   // 把开关型配置同步到 <html> 的 data-* 属性：关闭时删除属性 → CSS 选择器不命中，零开销
   useEffect(() => {
@@ -674,11 +756,11 @@ function App() {
       if (value === 'true') html.setAttribute(`data-${name}`, 'true');
       else html.removeAttribute(`data-${name}`);
     };
-    syncAttr('card-animation', configs['site.cardAnimation']);
-    syncAttr('smooth-scroll', configs['site.smoothScroll']);
-    syncAttr('reduce-motion', configs['site.reduceMotion']);
-    syncAttr('compact-mode', configs['site.compactMode']);
-  }, [configs]);
+    syncAttr('card-animation', cardAnimation);
+    syncAttr('smooth-scroll', smoothScroll);
+    syncAttr('reduce-motion', reduceMotion);
+    syncAttr('compact-mode', compactMode);
+  }, [cardAnimation, smoothScroll, reduceMotion, compactMode]);
 
   useEffect(() => {
     const html = document.documentElement;
@@ -689,17 +771,13 @@ function App() {
       html.classList.remove('dark');
       html.classList.add('light');
     }
-    // 同步浏览器地址栏 theme-color（移动端标签栏/地址栏配色与页面背景一致，消除默认蓝色残留）
     const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     if (themeMeta) themeMeta.content = darkMode ? '#181816' : '#F3F0E9';
   }, [darkMode]);
 
-  // ========== 内置毛玻璃拟态（site.glassEffect，默认开启） ==========
-  // 对应 src/App.css 中的 .glass 样式（半透明卡片 + blur + 白字），无需再把手写 CSS
-  // 粘贴进「自定义 CSS」；关闭后回退为不透明令牌色。
   useEffect(() => {
-    document.documentElement.classList.toggle('glass', configs['site.glassEffect'] === 'true');
-  }, [configs]);
+    document.documentElement.classList.toggle('glass', glassEffect === 'true');
+  }, [glassEffect]);
 
   // BroadcastChannel 跨标签页自动刷新
   useEffect(() => {
@@ -779,6 +857,8 @@ function App() {
             guestAvailable={guestAvailable}
             loading={loginLoading}
             error={loginError}
+            darkMode={darkMode}
+            onToggleTheme={toggleTheme}
           />
         </Box>
       </ThemeProvider>
@@ -790,16 +870,32 @@ function App() {
     return (
       <ThemeProvider theme={theme}>
         <CssBaseline />
-        <BookmarkletAddPanel
-          initialData={bookmarkletData}
-          groups={groups}
-          configs={configs}
-          onSave={async (siteData) => {
-            await api.createSite({ ...siteData, notes: '' });
-          }}
-          onClose={() => window.close()}
-          handleError={handleError}
-        />
+        <Suspense
+          fallback={
+            <Box
+              sx={{
+                minHeight: '100vh',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                bgcolor: 'var(--color-canvas)',
+              }}
+            >
+              <CircularProgress size={40} />
+            </Box>
+          }
+        >
+          <BookmarkletAddPanel
+            initialData={bookmarkletData}
+            groups={groups}
+            configs={configs}
+            onSave={async (siteData) => {
+              await api.createSite({ ...siteData, notes: '' });
+            }}
+            onClose={() => window.close()}
+            handleError={handleError}
+          />
+        </Suspense>
       </ThemeProvider>
     );
   }
@@ -861,6 +957,8 @@ function App() {
           <Sidebar
             groups={groups}
             activeGroupId={activeGroupId}
+            isFavoritesView={isFavoritesView}
+            favoriteCount={favoriteSites.length}
             isAuthenticated={isAuthenticated}
             viewMode={isAuthenticated ? 'authenticated' : 'readonly'}
             isGuestMode={isGuestMode}
@@ -869,16 +967,20 @@ function App() {
             onAddGroup={handleOpenAddGroup}
             onOpenSettings={() => setOpenEnhancedSettings(true)}
             onLogout={handleLogout}
-            onSearchResultClick={handleSearchResultClick}
+            onOpenSearch={handleOpenSearch}
             onShowAll={handleShowAllGroups}
+            onShowFavorites={handleShowFavorites}
           />
         }
         topBar={
           <TopBar
             title={configs['site.name'] ?? ''}
+            viewLabel={currentViewLabel}
             darkMode={darkMode}
             isAuthenticated={isAuthenticated}
             isGuestMode={isGuestMode}
+            showSearchButton={showSearchBox}
+            onOpenSearch={handleOpenSearch}
             onToggleTheme={toggleTheme}
             onOpenExport={() => handleExportData(groups, configs)}
             onOpenImport={handleOpenImport}
@@ -888,20 +990,20 @@ function App() {
             onOpenEnhancedSettings={() => setOpenEnhancedSettings(true)}
             onLogout={handleLogout}
             onShowAll={handleShowAllGroups}
-            isGroupView={activeGroupId !== null}
+            isGroupView={activeGroupId !== null || isFavoritesView}
           />
         }
       >
         <Container
           maxWidth='xl'
           sx={{
-            py: { xs: 3, md: 5 },
+            py: { xs: 2.5, md: 3.5 },
             px: { xs: 2, sm: 3, md: 5 },
             position: 'relative',
             zIndex: 2,
           }}
         >
-          <Box sx={{ mb: { xs: 3, md: 4.5 }, maxWidth: 680 }}>
+          <Box sx={{ mb: { xs: 2.5, md: 3.5 }, maxWidth: 680 }}>
             <Typography
               component='p'
               sx={{
@@ -910,37 +1012,41 @@ function App() {
                 fontWeight: 700,
                 letterSpacing: '0.14em',
                 textTransform: 'uppercase',
-                mb: 1,
+                mb: 0.75,
               }}
             >
-              {activeGroupId === null ? 'Directory' : 'Collection'}
+              {isFavoritesView ? 'Favorites' : activeGroupId === null ? 'Directory' : 'Collection'}
             </Typography>
             <Typography
               component='h1'
               sx={{
                 color: 'var(--text-primary)',
                 fontFamily: 'var(--font-heading)',
-                fontSize: { xs: '1.75rem', md: '2.35rem' },
+                fontSize: { xs: '1.5rem', md: '2rem' },
                 fontWeight: 720,
-                lineHeight: 1.15,
-                letterSpacing: '-0.035em',
+                lineHeight: 1.18,
+                letterSpacing: '-0.03em',
               }}
             >
-              {activeGroupId === null
-                ? '你的数字工作台'
-                : groups.find((group) => group.id === activeGroupId)?.name || '导航分组'}
+              {isFavoritesView
+                ? '我的收藏'
+                : activeGroupId === null
+                  ? configs['site.name'] || '你的数字工作台'
+                  : currentViewLabel}
             </Typography>
             <Typography
               sx={{
-                mt: 1.25,
+                mt: 0.75,
                 color: 'var(--text-secondary)',
                 fontSize: { xs: '13px', md: '14px' },
-                lineHeight: 1.75,
+                lineHeight: 1.65,
               }}
             >
-              {activeGroupId === null
-                ? `将 ${groups.reduce((total, group) => total + (group.sites?.length || 0), 0)} 个常用网站整理成清晰、安静的访问目录。`
-                : '浏览这个分组中的全部站点，或从侧栏切换到其他目录。'}
+              {isFavoritesView
+                ? `共收藏 ${favoriteSites.length} 个常用站点（保存在当前浏览器本地）。`
+                : activeGroupId === null
+                  ? `共 ${groups.length} 个分组、${allSites.length} 个网站，按 ⌘K 或 / 可随时快速直达。`
+                  : '浏览这个分组中的全部站点，或从侧栏切换到其他目录。'}
             </Typography>
           </Box>
 
@@ -971,67 +1077,63 @@ function App() {
           {loading && <LoadingSkeleton />}
 
           {!loading && groups.length === 0 && (
+            <EmptyState
+              title='还没有任何内容'
+              description={
+                isAuthenticated
+                  ? '创建第一个分组，开始整理你的常用网站目录'
+                  : '管理员登录后即可添加导航内容'
+              }
+              actionLabel={isAuthenticated ? '新增分组' : undefined}
+              onAction={isAuthenticated ? handleOpenAddGroup : undefined}
+            />
+          )}
+
+          {!loading && groups.length > 0 && isFavoritesView && (
             <Box
+              className='group-sites-row'
               sx={{
                 display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                py: 10,
-                px: 3,
-                textAlign: 'center',
-                animation: 'contentIn 350ms ease-out',
-                '@keyframes contentIn': {
-                  from: { opacity: 0, transform: 'translateY(8px)' },
-                  to: { opacity: 1, transform: 'translateY(0)' },
-                },
+                flexWrap: 'wrap',
+                margin: -1,
               }}
             >
-              <Box
-                sx={{
-                  width: 80,
-                  height: 80,
-                  borderRadius: '50%',
-                  bgcolor: 'var(--color-accent-dim)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  mb: 3,
-                }}
-              >
-                <svg
-                  width='36'
-                  height='36'
-                  viewBox='0 0 24 24'
-                  fill='none'
-                  stroke='var(--color-accent)'
-                  strokeWidth='1.5'
-                  strokeLinecap='round'
+              {favoriteSites.map((site) => (
+                <Box
+                  key={site.id}
+                  className='group-site-item'
+                  sx={{
+                    width: {
+                      xs: '100%',
+                      sm: '50%',
+                      md: '33.33%',
+                      lg: '25%',
+                      xl: '20%',
+                    },
+                    padding: 1,
+                    boxSizing: 'border-box',
+                  }}
                 >
-                  <path d='M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' />
-                  <polyline points='9 22 9 12 15 12 15 22' />
-                </svg>
-              </Box>
-              <Typography
-                variant='h6'
-                sx={{
-                  fontFamily: 'var(--font-heading)',
-                  fontWeight: 600,
-                  color: 'var(--text-primary)',
-                  mb: 1,
-                }}
-              >
-                还没有任何内容
-              </Typography>
-              <Typography variant='body2' sx={{ color: 'var(--text-secondary)', maxWidth: 360 }}>
-                {isAuthenticated
-                  ? '点击左下角「新增分组」开始创建你的导航站'
-                  : '管理员登录后即可添加导航内容'}
-              </Typography>
+                  <SiteCard
+                    site={site}
+                    onUpdate={handleSiteUpdate}
+                    onDelete={handleSiteDelete}
+                    isEditMode={false}
+                    viewMode={viewMode}
+                    iconApi={configs['site.iconApi']}
+                    groups={groups}
+                    onMoveGroup={handleMoveGroup}
+                    isFavorite={true}
+                    onToggleFavorite={toggleFavorite}
+                    lazyLoadImages={configs['site.lazyLoadImages'] === 'true'}
+                    imageCache={configs['site.imageCache'] === 'true'}
+                  />
+                </Box>
+              ))}
             </Box>
           )}
 
-          {!loading && groups.length > 0 && (
+          {!loading && groups.length > 0 && !isFavoritesView && (
             <Box
               sx={{
                 '& > *': { mb: 3 },
@@ -1099,342 +1201,363 @@ function App() {
             </Box>
           )}
 
-          {/* 新增分组对话框 */}
-          <Dialog
-            open={openAddGroup}
-            onClose={handleCloseAddGroup}
-            maxWidth='md'
-            fullWidth
-            slotProps={{
-              paper: {
-                sx: {
-                  bgcolor: 'var(--color-elevated)',
-                  border: '1px solid var(--color-border)',
-                  borderRadius: 'var(--radius-lg)',
-                },
-              },
-            }}
-          >
-            <DialogTitle>
-              新增分组
-              <IconButton
-                aria-label='close'
-                onClick={handleCloseAddGroup}
-                sx={{ position: 'absolute', right: 8, top: 8 }}
-              >
-                <CloseIcon />
-              </IconButton>
-            </DialogTitle>
-            <DialogContent>
-              <DialogContentText sx={{ mb: 2 }}>请输入新分组的信息</DialogContentText>
-              <TextField
-                autoFocus
-                margin='dense'
-                id='group-name'
-                name='name'
-                label='分组名称'
-                type='text'
-                fullWidth
-                variant='outlined'
-                value={newGroup.name}
-                onChange={handleGroupInputChange}
-                sx={{ mb: 2 }}
-              />
-              <FormControlLabel
-                control={
-                  <Switch
-                    checked={newGroup.is_public !== 0}
-                    onChange={(e) =>
-                      setNewGroup({ ...newGroup, is_public: e.target.checked ? 1 : 0 })
-                    }
-                    color='primary'
+          {/* 新增分组对话框（按需挂载 + form 回车提交） */}
+          {openAddGroup && (
+            <Dialog open={openAddGroup} onClose={handleCloseAddGroup} maxWidth='sm' fullWidth>
+              <DialogTitle>
+                新增分组
+                <IconButton
+                  aria-label='关闭'
+                  onClick={handleCloseAddGroup}
+                  size='small'
+                  sx={{ position: 'absolute', right: 12, top: 12 }}
+                >
+                  <CloseIcon fontSize='small' />
+                </IconButton>
+              </DialogTitle>
+              <form onSubmit={handleCreateGroupClick}>
+                <DialogContent>
+                  <DialogContentText sx={{ mb: 2 }}>请输入新分组的信息</DialogContentText>
+                  <TextField
+                    autoFocus
+                    required
+                    margin='dense'
+                    id='group-name'
+                    name='name'
+                    label='分组名称'
+                    type='text'
+                    fullWidth
+                    variant='outlined'
+                    value={newGroup.name}
+                    onChange={handleGroupInputChange}
+                    sx={{ mb: 2 }}
                   />
-                }
-                label={
-                  <Box>
-                    <Typography variant='body1'>
-                      {newGroup.is_public !== 0 ? '公开分组' : '私密分组'}
-                    </Typography>
-                    <Typography variant='caption' color='text.secondary'>
-                      {newGroup.is_public !== 0
-                        ? '所有访客都可以看到此分组'
-                        : '只有管理员登录后才能看到此分组'}
-                    </Typography>
-                  </Box>
-                }
-              />
-            </DialogContent>
-            <DialogActions sx={{ px: 3, pb: 3 }}>
-              <Button onClick={handleCloseAddGroup} variant='outlined'>
-                取消
-              </Button>
-              <Button onClick={handleCreateGroupClick} variant='contained' color='primary'>
-                创建
-              </Button>
-            </DialogActions>
-          </Dialog>
+                  <FormControlLabel
+                    control={
+                      <Switch
+                        checked={newGroup.is_public !== 0}
+                        onChange={(e) =>
+                          setNewGroup({ ...newGroup, is_public: e.target.checked ? 1 : 0 })
+                        }
+                        color='primary'
+                      />
+                    }
+                    label={
+                      <Box>
+                        <Typography variant='body1'>
+                          {newGroup.is_public !== 0 ? '公开分组' : '私密分组'}
+                        </Typography>
+                        <Typography variant='caption' color='text.secondary'>
+                          {newGroup.is_public !== 0
+                            ? '所有访客都可以看到此分组'
+                            : '只有管理员登录后才能看到此分组'}
+                        </Typography>
+                      </Box>
+                    }
+                  />
+                </DialogContent>
+                <DialogActions sx={{ px: 3, pb: 3 }}>
+                  <Button
+                    type='button'
+                    onClick={handleCloseAddGroup}
+                    variant='outlined'
+                    disabled={submittingGroup}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    type='submit'
+                    variant='contained'
+                    color='primary'
+                    disabled={submittingGroup || !newGroup.name?.trim()}
+                  >
+                    {submittingGroup ? '创建中...' : '创建'}
+                  </Button>
+                </DialogActions>
+              </form>
+            </Dialog>
+          )}
 
-          {/* 新增站点对话框 */}
-          <Dialog
-            open={openAddSite}
-            onClose={handleCloseAddSite}
-            maxWidth='md'
-            fullWidth
-            slotProps={{
-              paper: {
-                sx: {
-                  bgcolor: 'var(--color-elevated)',
-                  border: '1px solid var(--color-border)',
-                  borderRadius: 'var(--radius-lg)',
-                },
-              },
-            }}
-          >
-            <DialogTitle>
-              新增站点
-              <IconButton
-                aria-label='close'
-                onClick={handleCloseAddSite}
-                sx={{ position: 'absolute', right: 8, top: 8 }}
-              >
-                <CloseIcon />
-              </IconButton>
-            </DialogTitle>
-            <DialogContent>
-              <DialogContentText sx={{ mb: 2 }}>请输入新站点的信息</DialogContentText>
-              <Stack spacing={2}>
-                <Box sx={{ display: 'flex', gap: 2, flexDirection: { xs: 'column', sm: 'row' } }}>
-                  <Box sx={{ flex: 1 }}>
+          {/* 新增站点对话框（按需挂载 + form 回车提交） */}
+          {openAddSite && (
+            <Dialog open={openAddSite} onClose={handleCloseAddSite} maxWidth='md' fullWidth>
+              <DialogTitle>
+                新增站点
+                <IconButton
+                  aria-label='关闭'
+                  onClick={handleCloseAddSite}
+                  size='small'
+                  sx={{ position: 'absolute', right: 12, top: 12 }}
+                >
+                  <CloseIcon fontSize='small' />
+                </IconButton>
+              </DialogTitle>
+              <form onSubmit={handleCreateSiteClick}>
+                <DialogContent>
+                  <DialogContentText sx={{ mb: 2 }}>请输入新站点的信息</DialogContentText>
+                  <Stack spacing={2}>
+                    <Box
+                      sx={{ display: 'flex', gap: 2, flexDirection: { xs: 'column', sm: 'row' } }}
+                    >
+                      <Box sx={{ flex: 1 }}>
+                        <TextField
+                          autoFocus
+                          required
+                          margin='dense'
+                          id='site-name'
+                          name='name'
+                          label='站点名称'
+                          type='text'
+                          fullWidth
+                          variant='outlined'
+                          value={newSite.name}
+                          onChange={handleSiteInputChange}
+                        />
+                      </Box>
+                      <Box sx={{ flex: 1 }}>
+                        <TextField
+                          required
+                          margin='dense'
+                          id='site-url'
+                          name='url'
+                          label='站点URL'
+                          type='url'
+                          fullWidth
+                          variant='outlined'
+                          value={newSite.url}
+                          onChange={handleSiteInputChange}
+                        />
+                      </Box>
+                    </Box>
                     <TextField
-                      autoFocus
                       margin='dense'
-                      id='site-name'
-                      name='name'
-                      label='站点名称'
-                      type='text'
-                      fullWidth
-                      variant='outlined'
-                      value={newSite.name}
-                      onChange={handleSiteInputChange}
-                    />
-                  </Box>
-                  <Box sx={{ flex: 1 }}>
-                    <TextField
-                      margin='dense'
-                      id='site-url'
-                      name='url'
-                      label='站点URL'
+                      id='site-icon'
+                      name='icon'
+                      label='图标URL'
                       type='url'
                       fullWidth
                       variant='outlined'
-                      value={newSite.url}
+                      value={newSite.icon}
+                      onChange={handleSiteInputChange}
+                      slotProps={{
+                        input: {
+                          endAdornment: (
+                            <InputAdornment position='end'>
+                              <IconButton
+                                onClick={() => {
+                                  if (!newSite.url) {
+                                    handleError('请先输入站点URL');
+                                    return;
+                                  }
+                                  const domain = extractDomain(newSite.url);
+                                  if (domain) {
+                                    const actualIconApi =
+                                      configs['site.iconApi'] ||
+                                      'https://www.faviconextractor.com/favicon/{domain}?larger=true';
+                                    setNewSite({
+                                      ...newSite,
+                                      icon: actualIconApi.replace('{domain}', domain),
+                                    });
+                                  } else {
+                                    handleError('无法从URL中获取域名');
+                                  }
+                                }}
+                                edge='end'
+                                title='自动获取图标'
+                              >
+                                <AutoFixHighIcon />
+                              </IconButton>
+                            </InputAdornment>
+                          ),
+                        },
+                      }}
+                    />
+                    <TextField
+                      margin='dense'
+                      id='site-description'
+                      name='description'
+                      label='站点描述'
+                      type='text'
+                      fullWidth
+                      variant='outlined'
+                      value={newSite.description}
                       onChange={handleSiteInputChange}
                     />
-                  </Box>
-                </Box>
-                <TextField
-                  margin='dense'
-                  id='site-icon'
-                  name='icon'
-                  label='图标URL'
-                  type='url'
-                  fullWidth
-                  variant='outlined'
-                  value={newSite.icon}
-                  onChange={handleSiteInputChange}
-                  InputProps={{
-                    endAdornment: (
-                      <InputAdornment position='end'>
-                        <IconButton
-                          onClick={() => {
-                            if (!newSite.url) {
-                              handleError('请先输入站点URL');
-                              return;
-                            }
-                            const domain = extractDomain(newSite.url);
-                            if (domain) {
-                              const actualIconApi =
-                                configs['site.iconApi'] ||
-                                'https://www.faviconextractor.com/favicon/{domain}?larger=true';
-                              setNewSite({
-                                ...newSite,
-                                icon: actualIconApi.replace('{domain}', domain),
-                              });
-                            } else {
-                              handleError('无法从URL中获取域名');
-                            }
-                          }}
-                          edge='end'
-                          title='自动获取图标'
-                        >
-                          <AutoFixHighIcon />
-                        </IconButton>
-                      </InputAdornment>
-                    ),
-                  }}
-                />
-                <TextField
-                  margin='dense'
-                  id='site-description'
-                  name='description'
-                  label='站点描述'
-                  type='text'
-                  fullWidth
-                  variant='outlined'
-                  value={newSite.description}
-                  onChange={handleSiteInputChange}
-                />
-                <TextField
-                  margin='dense'
-                  id='site-notes'
-                  name='notes'
-                  label='备注'
-                  type='text'
-                  fullWidth
-                  multiline
-                  rows={2}
-                  variant='outlined'
-                  value={newSite.notes}
-                  onChange={handleSiteInputChange}
-                />
-                <FormControlLabel
-                  control={
-                    <Switch
-                      checked={newSite.is_public !== 0}
-                      onChange={(e) =>
-                        setNewSite({ ...newSite, is_public: e.target.checked ? 1 : 0 })
-                      }
-                      color='primary'
+                    <TextField
+                      margin='dense'
+                      id='site-notes'
+                      name='notes'
+                      label='备注'
+                      type='text'
+                      fullWidth
+                      multiline
+                      rows={2}
+                      variant='outlined'
+                      value={newSite.notes}
+                      onChange={handleSiteInputChange}
                     />
-                  }
-                  label={
-                    <Box>
-                      <Typography variant='body1'>
-                        {newSite.is_public !== 0 ? '公开站点' : '私密站点'}
-                      </Typography>
-                      <Typography variant='caption' color='text.secondary'>
-                        {newSite.is_public !== 0
-                          ? '所有访客都可以看到此站点'
-                          : '只有管理员登录后才能看到此站点'}
-                      </Typography>
-                    </Box>
-                  }
-                />
-              </Stack>
-            </DialogContent>
-            <DialogActions sx={{ px: 3, pb: 3 }}>
-              <Button onClick={handleCloseAddSite} variant='outlined'>
-                取消
-              </Button>
-              <Button onClick={handleCreateSiteClick} variant='contained' color='primary'>
-                创建
-              </Button>
-            </DialogActions>
-          </Dialog>
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          checked={newSite.is_public !== 0}
+                          onChange={(e) =>
+                            setNewSite({ ...newSite, is_public: e.target.checked ? 1 : 0 })
+                          }
+                          color='primary'
+                        />
+                      }
+                      label={
+                        <Box>
+                          <Typography variant='body1'>
+                            {newSite.is_public !== 0 ? '公开站点' : '私密站点'}
+                          </Typography>
+                          <Typography variant='caption' color='text.secondary'>
+                            {newSite.is_public !== 0
+                              ? '所有访客都可以看到此站点'
+                              : '只有管理员登录后才能看到此站点'}
+                          </Typography>
+                        </Box>
+                      }
+                    />
+                  </Stack>
+                </DialogContent>
+                <DialogActions sx={{ px: 3, pb: 3 }}>
+                  <Button
+                    type='button'
+                    onClick={handleCloseAddSite}
+                    variant='outlined'
+                    disabled={submittingSite}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    type='submit'
+                    variant='contained'
+                    color='primary'
+                    disabled={submittingSite || !newSite.name?.trim() || !newSite.url?.trim()}
+                  >
+                    {submittingSite ? '创建中...' : '创建'}
+                  </Button>
+                </DialogActions>
+              </form>
+            </Dialog>
+          )}
 
           {/* 导入数据对话框 */}
-          <Dialog
-            open={openImport}
-            onClose={handleCloseImport}
-            maxWidth='sm'
-            fullWidth
-            slotProps={{
-              paper: {
-                sx: {
-                  bgcolor: 'var(--color-elevated)',
-                  border: '1px solid var(--color-border)',
-                  borderRadius: 'var(--radius-lg)',
-                },
-              },
-            }}
-          >
-            <DialogTitle>
-              导入数据
-              <IconButton
-                aria-label='close'
-                onClick={handleCloseImport}
-                sx={{ position: 'absolute', right: 8, top: 8 }}
-              >
-                <CloseIcon />
-              </IconButton>
-            </DialogTitle>
-            <DialogContent>
-              <DialogContentText sx={{ mb: 2 }}>
-                选择之前导出的 JSON 文件来恢复导航站数据。导入会合并现有数据，不会覆盖已有内容。
-              </DialogContentText>
-              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                <Button variant='outlined' component='label'>
-                  选择文件
-                  <input type='file' hidden accept='.json' onChange={handleFileSelect} />
+          {openImport && (
+            <Dialog open={openImport} onClose={handleCloseImport} maxWidth='sm' fullWidth>
+              <DialogTitle>
+                导入数据
+                <IconButton
+                  aria-label='关闭'
+                  onClick={handleCloseImport}
+                  size='small'
+                  sx={{ position: 'absolute', right: 12, top: 12 }}
+                >
+                  <CloseIcon fontSize='small' />
+                </IconButton>
+              </DialogTitle>
+              <DialogContent>
+                <DialogContentText sx={{ mb: 2 }}>
+                  选择之前导出的 JSON 文件来恢复导航站数据。导入会合并现有数据，不会覆盖已有内容。
+                </DialogContentText>
+                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <Button variant='outlined' component='label'>
+                    选择文件
+                    <input type='file' hidden accept='.json' onChange={handleFileSelect} />
+                  </Button>
+                  {importFile && (
+                    <Alert severity='info'>
+                      已选择文件: {importFile.name} ({(importFile.size / 1024).toFixed(1)} KB)
+                    </Alert>
+                  )}
+                  {importError && <Alert severity='error'>{importError}</Alert>}
+                </Box>
+              </DialogContent>
+              <DialogActions sx={{ px: 3, pb: 3 }}>
+                <Button onClick={handleCloseImport} variant='outlined'>
+                  取消
                 </Button>
-                {importFile && (
-                  <Alert severity='info'>
-                    已选择文件: {importFile.name} ({(importFile.size / 1024).toFixed(1)} KB)
-                  </Alert>
-                )}
-                {importError && <Alert severity='error'>{importError}</Alert>}
-              </Box>
-            </DialogContent>
-            <DialogActions sx={{ px: 3, pb: 3 }}>
-              <Button onClick={handleCloseImport} variant='outlined'>
-                取消
-              </Button>
-              <Button
-                onClick={handleImportDataClick}
-                variant='contained'
-                color='primary'
-                disabled={!importFile || importLoading}
-              >
-                {importLoading ? '导入中...' : '开始导入'}
-              </Button>
-            </DialogActions>
-          </Dialog>
+                <Button
+                  onClick={handleImportDataClick}
+                  variant='contained'
+                  color='primary'
+                  disabled={!importFile || importLoading}
+                >
+                  {importLoading ? '导入中...' : '开始导入'}
+                </Button>
+              </DialogActions>
+            </Dialog>
+          )}
 
-          {/* 链接检测对话框 */}
-          <LinkChecker
-            open={openLinkChecker}
-            onClose={() => setOpenLinkChecker(false)}
-            sites={groups.flatMap((g) => g.sites || [])}
-          />
-
-          {/* 一键收藏对话框 */}
-          <BookmarkletGuide open={openBookmarklet} onClose={() => setOpenBookmarklet(false)} />
-
-          {/* 批量移动对话框 */}
-          <BatchMoveDialog
-            open={openBatchMove}
-            onClose={() => setOpenBatchMove(false)}
-            sites={groups.flatMap((g) => g.sites || [])}
+          {/* 全局居中搜索面板（⌘K / Ctrl+K / /） */}
+          <SearchDialog
+            open={openSearch}
+            onClose={() => setOpenSearch(false)}
             groups={groups}
-            onBatchMove={async (siteIds: number[], targetGroupId: number) => {
-              try {
-                await api.batchMoveSites(siteIds, targetGroupId);
-                await fetchData();
-              } catch (err) {
-                handleError('批量移动失败: ' + (err as Error).message);
-              }
-            }}
+            sites={allSites}
+            onInternalResultClick={handleSearchResultClick}
           />
 
-          {/* 个性化设置对话框 */}
-          <EnhancedSettings
-            open={openEnhancedSettings}
-            onClose={() => setOpenEnhancedSettings(false)}
-            configs={configs}
-            onSaveConfig={async (key, value) => {
-              await api.setConfig(key, value);
-              setConfigs((prev) => ({ ...prev, [key]: value }));
-            }}
-            onAutoGroup={handleAutoGroup} // 常规 → 自动分组：按域名归组
-            devOptions={devOptions}
-            onDevOptionsChange={handleDevOptionChange}
-          />
+          {/* 低频管理对话框：按需懒加载 + 仅打开时挂载，零首屏/空闲负担 */}
+          <Suspense fallback={null}>
+            {openLinkChecker && (
+              <LinkChecker
+                open={openLinkChecker}
+                onClose={() => setOpenLinkChecker(false)}
+                sites={allSites}
+                onCheckLinks={(urls, signal) => api.checkLinks(urls, signal)}
+              />
+            )}
+
+            {openBookmarklet && (
+              <BookmarkletGuide open={openBookmarklet} onClose={() => setOpenBookmarklet(false)} />
+            )}
+
+            {openBatchMove && (
+              <BatchMoveDialog
+                open={openBatchMove}
+                onClose={() => setOpenBatchMove(false)}
+                sites={allSites}
+                groups={groups}
+                onBatchMove={async (siteIds: number[], targetGroupId: number) => {
+                  try {
+                    await api.batchMoveSites(siteIds, targetGroupId);
+                    await fetchData({ silent: true });
+                  } catch (err) {
+                    handleError('批量移动失败: ' + (err as Error).message);
+                  }
+                }}
+              />
+            )}
+
+            {openEnhancedSettings && (
+              <EnhancedSettings
+                open={openEnhancedSettings}
+                onClose={() => setOpenEnhancedSettings(false)}
+                configs={configs}
+                onSaveConfig={async (key, value) => {
+                  await api.setConfig(key, value);
+                  setConfigs((prev) => ({ ...prev, [key]: value }));
+                }}
+                onSaveConfigs={async (changed) => {
+                  const ok = await api.setConfigs(changed);
+                  if (!ok) throw new Error('配置写入失败');
+                  setConfigs((prev) => ({ ...prev, ...changed }));
+                }}
+                onAutoGroup={handleAutoGroup}
+                devOptions={devOptions}
+                onDevOptionsChange={handleDevOptionChange}
+              />
+            )}
+          </Suspense>
         </Container>
       </AppLayout>
-      {/* 性能监控：由 个性化设置 → 开发者 开关控制（本地 localStorage）；VITE_SHOW_PERF 仅作构建时兜底 */}
-      {(devOptions.fps || import.meta.env.VITE_SHOW_PERF === 'true') && <PerformanceMonitor />}
-      {/* 调试日志浮层（开发者选项） */}
-      {devOptions.log && <DebugLog />}
+      {/* 性能监控与调试日志浮层：懒加载，关闭时完全不进入首屏包 */}
+      <Suspense fallback={null}>
+        {(devOptions.fps || import.meta.env.VITE_SHOW_PERF === 'true') && <PerformanceMonitor />}
+        {devOptions.log && <DebugLog />}
+      </Suspense>
     </ThemeProvider>
   );
 }

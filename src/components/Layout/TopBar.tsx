@@ -11,15 +11,20 @@ import {
 import MoreVertIcon from '@mui/icons-material/MoreVert';
 import MenuIcon from '@mui/icons-material/Menu';
 import HomeIcon from '@mui/icons-material/Home';
+import SearchIcon from '@mui/icons-material/Search';
 import ThemeToggle from '../ThemeToggle';
 import { useState } from 'react';
 
 interface TopBarProps {
   title: string;
+  /** 当前视图面包屑名称（桌面端避免与侧边栏顶部重复显示站点名称） */
+  viewLabel?: string;
   darkMode: boolean;
   isAuthenticated: boolean;
   /** 是否处于游客会话（只读浏览公开内容） */
   isGuestMode?: boolean;
+  showSearchButton?: boolean;
+  onOpenSearch?: () => void;
   onToggleTheme: () => void;
   onOpenExport: () => void;
   onOpenImport: () => void;
@@ -31,15 +36,18 @@ interface TopBarProps {
   onMobileMenuOpen?: () => void;
   /** 一键回到全部分组 */
   onShowAll?: () => void;
-  /** 当前是否处于某个分组视图（用于显示“回到全部”按钮） */
+  /** 当前是否处于某个分组或收藏子视图（用于显示“回到全部”按钮） */
   isGroupView?: boolean;
 }
 
 export default function TopBar({
   title,
+  viewLabel,
   darkMode,
   isAuthenticated,
   isGuestMode = false,
+  showSearchButton = true,
+  onOpenSearch,
   onToggleTheme,
   onOpenExport,
   onOpenImport,
@@ -71,7 +79,7 @@ export default function TopBar({
         zIndex: 1100,
       }}
     >
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
         <IconButton
           size='small'
           onClick={onMobileMenuOpen}
@@ -80,10 +88,14 @@ export default function TopBar({
         >
           <MenuIcon fontSize='small' />
         </IconButton>
+
+        {/* 移动端显示站点标题；桌面端侧栏已展示站点名，此处展示当前视图上下文避免重复 */}
         <Typography
           variant='h6'
           component='span'
+          noWrap
           sx={{
+            display: { xs: 'inline', md: 'none' },
             fontFamily: 'var(--font-heading)',
             fontWeight: 600,
             fontSize: '14px',
@@ -91,12 +103,28 @@ export default function TopBar({
             color: 'var(--text-primary)',
           }}
         >
-          {title}
+          {title || '导航站'}
         </Typography>
+        <Typography
+          variant='h6'
+          component='span'
+          noWrap
+          sx={{
+            display: { xs: 'none', md: 'inline' },
+            fontFamily: 'var(--font-heading)',
+            fontWeight: 600,
+            fontSize: '14px',
+            letterSpacing: '-0.01em',
+            color: 'var(--text-secondary)',
+          }}
+        >
+          {viewLabel || '全部站点'}
+        </Typography>
+
         {isGuestMode && (
           <Box
             sx={{
-              ml: 1,
+              ml: 0.5,
               px: 1,
               py: 0.25,
               borderRadius: 'var(--radius-sm)',
@@ -133,7 +161,29 @@ export default function TopBar({
         )}
       </Box>
 
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+        {showSearchButton && onOpenSearch && (
+          <Tooltip title='快速搜索 (⌘K / Ctrl+K)'>
+            <IconButton
+              size='small'
+              onClick={onOpenSearch}
+              aria-label='打开搜索'
+              sx={{
+                borderRadius: '50%',
+                bgcolor: 'var(--color-elevated)',
+                boxShadow: 'var(--shadow-sm)',
+                color: 'var(--text-secondary)',
+                '&:hover': {
+                  bgcolor: 'var(--color-card-hover)',
+                  color: 'var(--text-primary)',
+                },
+              }}
+            >
+              <SearchIcon fontSize='small' />
+            </IconButton>
+          </Tooltip>
+        )}
+
         <ThemeToggle darkMode={darkMode} onToggle={onToggleTheme} />
 
         {isAuthenticated && (

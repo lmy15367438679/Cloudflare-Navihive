@@ -2,7 +2,7 @@
  * 跨分组批量移动导航卡片组件
  * 支持选择多个站点并移动到目标分组
  */
-import { useState } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import {
   Dialog,
   DialogTitle,
@@ -51,15 +51,26 @@ export default function BatchMoveDialog({
   );
   const [moving, setMoving] = useState(false);
 
-  // 构建站点到分组的映射，用于显示当前分组
-  const siteGroupMap = new Map<number, string>();
-  for (const group of groups) {
-    for (const site of sites) {
-      if (site.group_id === group.id) {
-        siteGroupMap.set(site.id!, group.name);
+  // 打开弹窗或分组数据异步到达时同步默认目标分组，修复初始 targetGroupId=0 的 bug
+  useEffect(() => {
+    if (open && groups.length > 0) {
+      setTargetGroupId((prev) => {
+        if (prev && groups.some((g) => g.id === prev)) return prev;
+        return groups[0]?.id ?? 0;
+      });
+    }
+  }, [open, groups]);
+
+  // O(G) 构建 group_id -> 分组名映射，替代原先每次渲染 O(G*S) 嵌套循环
+  const groupNameMap = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const group of groups) {
+      if (group.id !== undefined) {
+        map.set(group.id, group.name);
       }
     }
-  }
+    return map;
+  }, [groups]);
 
   const handleToggleSelect = (id: number) => {
     setSelectedIds((prev) =>
@@ -195,7 +206,7 @@ export default function BatchMoveDialog({
                         color: 'text.secondary',
                       }}
                     >
-                      {siteGroupMap.get(site.id!) || '未知分组'}
+                      {groupNameMap.get(site.group_id) || '未知分组'}
                     </Typography>
                   </Typography>
                 }

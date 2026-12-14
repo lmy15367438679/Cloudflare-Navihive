@@ -126,10 +126,19 @@ export interface LoginResponse {
   message?: string;
 }
 
+const SCHEMA_VERSION = '2';
+// 虚拟 bcrypt 哈希，用于用户名不匹配时执行恒定开销校验，防止计时枚举用户名
+const DUMMY_BCRYPT_HASH = '$2a$10$CwTycUXWue0Thq9StjUM0uJ8d7E2b1m6L5F3f0S9y4p2w1c3k8e7W';
+
+// 单 Isolate 生命周期内的数据库初始化缓存，避免每次请求重复打 D1
+let isolateDbReady = false;
+let isolateDbInitPromise: Promise<{ success: boolean; alreadyInitialized: boolean }> | null = null;
+
 // API 类
 export class NavigationAPI {
   private db: D1Database;
   private authEnabled: boolean;
+  private authMisconfigured: boolean;
   private username: string;
   private passwordHash: string; // 存储bcrypt哈希而非明文密码
   private secret: string;
@@ -137,77 +146,115 @@ export class NavigationAPI {
   constructor(env: Env) {
     this.db = env.DB;
     this.authEnabled = env.AUTH_ENABLED === 'true';
+    this.authMisconfigured = false;
     this.username = env.AUTH_USERNAME || '';
     this.passwordHash = env.AUTH_PASSWORD || ''; // 现在存储的是哈希
 
-    // 认证启用时必须配置 AUTH_SECRET，禁止使用硬编码默认值。
-    // 若未配置，降级为禁用认证（记录警告），避免整个 API 崩溃返回 500。
+    // 认证启用时必须配置 AUTH_SECRET（Fail-Closed：绝不静默降级为无认证）
     if (this.authEnabled && !env.AUTH_SECRET) {
-      console.warn(
-        '[NavigationAPI] AUTH_SECRET 未配置，认证已降级为禁用。请通过 `wrangler secret put AUTH_SECRET` 设置。'
+      console.error(
+        '[NavigationAPI] AUTH_ENABLED=true 但未配置 AUTH_SECRET，拒绝开放未认证访问。请通过 `wrangler secret put AUTH_SECRET` 设置。'
       );
-      this.authEnabled = false;
+      this.authMisconfigured = true;
     }
     this.secret = env.AUTH_SECRET || '';
   }
 
-  // 初始化数据库表
-  // 修改initDB方法，将SQL语句分开执行
-  async initDB(): Promise<{ success: boolean; alreadyInitialized: boolean }> {
-    // 尝试自动修复缺失的字段 (即使已初始化也尝试执行，以修复旧版本数据库)
-    try {
-      await this.db.exec('ALTER TABLE groups ADD COLUMN is_public INTEGER DEFAULT 1;');
-    } catch {
-      // 列已存在时抛错属预期（幂等迁移），忽略
+  isAuthMisconfigured(): boolean {
+    return this.authMisconfigured;
+  }
+
+  // 初始化数据库表（同 Isolate 内缓存结果；通过 DB_SCHEMA_VERSION 避免冷启动重复 DDL）
+  async initDB(force: boolean = false): Promise<{ success: boolean; alreadyInitialized: boolean }> {
+    if (isolateDbReady && !force) {
+      return { success: true, alreadyInitialized: true };
     }
-    try {
-      await this.db.exec('ALTER TABLE sites ADD COLUMN is_public INTEGER DEFAULT 1;');
-    } catch {
-      // 列已存在时抛错属预期（幂等迁移），忽略
-    }
-    try {
-      await this.db.exec('CREATE INDEX IF NOT EXISTS idx_groups_is_public ON groups(is_public);');
-      await this.db.exec('CREATE INDEX IF NOT EXISTS idx_sites_is_public ON sites(is_public);');
-    } catch {
-      // 索引已存在时抛错属预期（幂等迁移），忽略
+    if (isolateDbInitPromise && !force) {
+      return isolateDbInitPromise;
     }
 
-    // 首先检查数据库是否已初始化
-    try {
-      const isInitialized = await this.getConfig('DB_INITIALIZED');
-      if (isInitialized === 'true') {
-        return { success: true, alreadyInitialized: true };
+    const runInit = async (): Promise<{ success: boolean; alreadyInitialized: boolean }> => {
+      // 1. 优先通过单次 SELECT 检查是否已完成当前 schema 版本初始化
+      try {
+        const schemaVer = await this.getConfig('DB_SCHEMA_VERSION');
+        if (schemaVer === SCHEMA_VERSION) {
+          isolateDbReady = true;
+          return { success: true, alreadyInitialized: true };
+        }
+      } catch {
+        // configs 表尚不存在，继续执行建表
       }
-    } catch {
-      // 如果发生错误，可能是配置表不存在，继续初始化
-    }
 
-    // 先创建groups表
-    await this.db.exec(
-      `CREATE TABLE IF NOT EXISTS groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, order_num INTEGER NOT NULL, is_public INTEGER DEFAULT 1, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);`
-    );
+      let alreadyInitialized = false;
+      try {
+        alreadyInitialized = (await this.getConfig('DB_INITIALIZED')) === 'true';
+      } catch {
+        alreadyInitialized = false;
+      }
 
-    // 再创建sites表
-    await this.db.exec(
-      `CREATE TABLE IF NOT EXISTS sites (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL, name TEXT NOT NULL, url TEXT NOT NULL, icon TEXT, description TEXT, notes TEXT, order_num INTEGER NOT NULL, is_public INTEGER DEFAULT 1, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE);`
-    );
+      if (!alreadyInitialized) {
+        // 首次建表
+        await this.db.exec(
+          `CREATE TABLE IF NOT EXISTS groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, order_num INTEGER NOT NULL, is_public INTEGER DEFAULT 1, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);`
+        );
+        await this.db.exec(
+          `CREATE TABLE IF NOT EXISTS sites (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL, name TEXT NOT NULL, url TEXT NOT NULL, icon TEXT, description TEXT, notes TEXT, order_num INTEGER NOT NULL, is_public INTEGER DEFAULT 1, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE);`
+        );
+        await this.db.exec(
+          `CREATE TABLE IF NOT EXISTS configs (key TEXT PRIMARY KEY, value TEXT NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);`
+        );
+        await this.setConfig('DB_INITIALIZED', 'true');
+      } else {
+        // 旧库增量补齐 is_public 字段（仅在升级到 SCHEMA_VERSION 时执行一次）
+        try {
+          await this.db.exec('ALTER TABLE groups ADD COLUMN is_public INTEGER DEFAULT 1;');
+        } catch {
+          // 列已存在，忽略
+        }
+        try {
+          await this.db.exec('ALTER TABLE sites ADD COLUMN is_public INTEGER DEFAULT 1;');
+        } catch {
+          // 列已存在，忽略
+        }
+      }
 
-    // 创建全局配置表
-    await this.db.exec(`CREATE TABLE IF NOT EXISTS configs (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        );`);
+      // 补齐关键索引（全部幂等）
+      const indexStatements = [
+        'CREATE INDEX IF NOT EXISTS idx_groups_order ON groups(order_num);',
+        'CREATE INDEX IF NOT EXISTS idx_groups_is_public ON groups(is_public);',
+        'CREATE INDEX IF NOT EXISTS idx_sites_group_id ON sites(group_id);',
+        'CREATE INDEX IF NOT EXISTS idx_sites_group_order ON sites(group_id, order_num);',
+        'CREATE INDEX IF NOT EXISTS idx_sites_group_url ON sites(group_id, url);',
+        'CREATE INDEX IF NOT EXISTS idx_sites_is_public ON sites(is_public);',
+      ];
+      for (const stmt of indexStatements) {
+        try {
+          await this.db.exec(stmt);
+        } catch {
+          // 忽略单个索引错误
+        }
+      }
 
-    // 设置初始化标志
-    await this.setConfig('DB_INITIALIZED', 'true');
+      await this.setConfig('DB_SCHEMA_VERSION', SCHEMA_VERSION);
+      isolateDbReady = true;
+      return { success: true, alreadyInitialized };
+    };
 
-    return { success: true, alreadyInitialized: false };
+    isolateDbInitPromise = runInit().finally(() => {
+      isolateDbInitPromise = null;
+    });
+    return isolateDbInitPromise;
   }
 
   // 验证用户登录
   async login(loginRequest: LoginRequest): Promise<LoginResponse> {
+    if (this.authMisconfigured) {
+      return {
+        success: false,
+        message: '服务端认证密钥未配置，请联系管理员设置 AUTH_SECRET',
+      };
+    }
+
     // 如果未启用身份验证，直接返回成功
     if (!this.authEnabled) {
       return {
@@ -217,18 +264,19 @@ export class NavigationAPI {
       };
     }
 
-    // 验证用户名
-    if (loginRequest.username !== this.username) {
-      return {
-        success: false,
-        message: '用户名或密码错误',
-      };
+    // 无论用户名是否匹配都执行一次 bcrypt 比对，避免计时侧信道暴露有效用户名
+    const isUsernameMatch = Boolean(this.username) && loginRequest.username === this.username;
+    const hashToCheck =
+      isUsernameMatch && this.passwordHash ? this.passwordHash : DUMMY_BCRYPT_HASH;
+
+    let isPasswordValid = false;
+    try {
+      isPasswordValid = compareSync(loginRequest.password, hashToCheck);
+    } catch {
+      isPasswordValid = false;
     }
 
-    // 使用 bcrypt 验证密码
-    const isPasswordValid = compareSync(loginRequest.password, this.passwordHash);
-
-    if (isPasswordValid) {
+    if (isUsernameMatch && Boolean(this.passwordHash) && isPasswordValid) {
       // 生成JWT令牌，传递记住我参数
       const token = await this.generateToken(
         { username: loginRequest.username },
@@ -249,6 +297,9 @@ export class NavigationAPI {
 
   // 验证令牌有效性
   async verifyToken(token: string): Promise<{ valid: boolean; payload?: Record<string, unknown> }> {
+    if (this.authMisconfigured) {
+      return { valid: false };
+    }
     if (!this.authEnabled) {
       return { valid: true };
     }
@@ -491,10 +542,15 @@ export class NavigationAPI {
 
   /**
    * 获取所有分组及其站点 (使用 JOIN 优化,避免 N+1 查询)
-   * 返回格式: GroupWithSites[] (每个分组包含其站点数组)
+   * @param onlyPublic 访客模式下直接在 SQL 层过滤私密分组与站点，避免私密数据进入内存
    */
-  async getGroupsWithSites(): Promise<GroupWithSites[]> {
+  async getGroupsWithSites(onlyPublic: boolean = false): Promise<GroupWithSites[]> {
     // 使用 LEFT JOIN 一次性获取所有数据
+    const joinCondition = onlyPublic
+      ? 'ON g.id = s.group_id AND s.is_public IS NOT 0'
+      : 'ON g.id = s.group_id';
+    const whereClause = onlyPublic ? 'WHERE g.is_public IS NOT 0' : '';
+
     const query = `
       SELECT
         g.id as group_id,
@@ -514,7 +570,8 @@ export class NavigationAPI {
         s.created_at as site_created_at,
         s.updated_at as site_updated_at
       FROM groups g
-      LEFT JOIN sites s ON g.id = s.group_id
+      LEFT JOIN sites s ${joinCondition}
+      ${whereClause}
       ORDER BY g.order_num ASC, s.order_num ASC
     `;
 
@@ -673,7 +730,7 @@ export class NavigationAPI {
   }
 
   // 配置相关API
-  async getConfigs(): Promise<Record<string, string>> {
+  async getConfigs(onlyPublicSiteConfigs: boolean = false): Promise<Record<string, string>> {
     const result = await this.db.prepare('SELECT key, value FROM configs').all<Config>();
 
     // 将结果转换为键值对对象
@@ -681,6 +738,8 @@ export class NavigationAPI {
     for (const config of result.results || []) {
       // 旧版本可能仍保留已退役功能的配置；数据留在 D1，但不再进入应用或导出结果。
       if (config.key.startsWith('ai.')) continue;
+      // 未认证访客仅返回公开的 site.* 展示配置，隐藏内部状态键（如 DB_INITIALIZED）
+      if (onlyPublicSiteConfigs && !config.key.startsWith('site.')) continue;
       configs[config.key] = config.value;
     }
 
@@ -712,6 +771,27 @@ export class NavigationAPI {
       return result.success;
     } catch (error) {
       console.error('设置配置失败:', error);
+      return false;
+    }
+  }
+
+  async batchSetConfigs(entries: Array<[string, string]>): Promise<boolean> {
+    if (entries.length === 0) return true;
+    try {
+      const statements = entries.map(([key, value]) =>
+        this.db
+          .prepare(
+            `INSERT INTO configs (key, value, updated_at)
+             VALUES (?, ?, CURRENT_TIMESTAMP)
+             ON CONFLICT(key)
+             DO UPDATE SET value = ?, updated_at = CURRENT_TIMESTAMP`
+          )
+          .bind(key, value, value)
+      );
+      await this.db.batch(statements);
+      return true;
+    } catch (error) {
+      console.error('批量设置配置失败:', error);
       return false;
     }
   }
@@ -771,13 +851,10 @@ export class NavigationAPI {
     };
   }
 
-  // 导入所有数据
+  // 导入所有数据（预取已有数据 + db.batch 分批提交，消除 N+1 串行查询）
   async importData(data: ExportData): Promise<ImportResult> {
     try {
-      // 创建新旧分组ID的映射
       const groupMap = new Map<number, number>();
-
-      // 统计信息
       const stats = {
         groups: {
           total: data.groups.length,
@@ -792,85 +869,132 @@ export class NavigationAPI {
         },
       };
 
-      // 导入分组数据
+      // 1. 预加载现有分组与站点，避免循环内逐条 SELECT
+      const [existingGroups, existingSites] = await Promise.all([
+        this.getGroups(),
+        this.getSites(),
+      ]);
+
+      const groupByName = new Map<string, Group>();
+      for (const g of existingGroups) {
+        groupByName.set(g.name, g);
+      }
+
+      // 2. 处理分组（需要拿到新分组自增 ID，只对不存在的分组批量 INSERT RETURNING）
+      const groupsToCreate: Group[] = [];
       for (const group of data.groups) {
-        // 检查是否已存在同名分组
-        const existingGroup = await this.getGroupByName(group.name);
-
-        if (existingGroup) {
-          // 如果存在同名分组，使用现有分组ID
-          if (group.id) {
-            groupMap.set(group.id, existingGroup.id as number);
+        const existingGroup = groupByName.get(group.name);
+        if (existingGroup && existingGroup.id !== undefined) {
+          if (group.id !== undefined) {
+            groupMap.set(group.id, existingGroup.id);
           }
-
-          // 可选：更新分组顺序（如果需要）
-          // 此处可以决定是否需要更新现有分组的order_num
-          // 如果需要，可以执行：
-          // await this.updateGroup(existingGroup.id as number, { order_num: group.order_num });
-
           stats.groups.merged++;
         } else {
-          // 如果不存在同名分组，创建新分组
-          const newGroup = await this.createGroup({
-            name: group.name,
-            order_num: group.order_num,
-            is_public: group.is_public ?? 1,
-          });
-
-          // 添加到映射
-          if (group.id && newGroup.id) {
-            groupMap.set(group.id, newGroup.id);
-          }
-
-          stats.groups.created++;
+          groupsToCreate.push(group);
         }
       }
 
-      // 导入站点数据，更新分组ID
-      for (const site of data.sites) {
-        // 获取新的分组ID
-        const newGroupId = groupMap.get(site.group_id);
+      if (groupsToCreate.length > 0) {
+        const createGroupStmts = groupsToCreate.map((group) =>
+          this.db
+            .prepare(
+              'INSERT INTO groups (name, order_num, is_public) VALUES (?, ?, ?) RETURNING id, name, order_num, is_public, created_at, updated_at'
+            )
+            .bind(group.name, group.order_num, group.is_public ?? 1)
+        );
+        const createdResults = await this.db.batch<Group>(createGroupStmts);
+        createdResults.forEach((res, idx) => {
+          const original = groupsToCreate[idx];
+          const created = res.results?.[0];
+          if (original && created && created.id !== undefined) {
+            groupByName.set(created.name, created);
+            if (original.id !== undefined) {
+              groupMap.set(original.id, created.id);
+            }
+            stats.groups.created++;
+          }
+        });
+      }
 
-        // 如果没有映射到新ID（可能是因为分组被过滤掉），则跳过该站点
+      // 3. 构建现有站点索引 (group_id + url -> Site)，并收集批量写语句
+      const existingSiteMap = new Map<string, Site>();
+      for (const s of existingSites) {
+        existingSiteMap.set(`${s.group_id}\0${s.url}`, s);
+      }
+
+      const writeStatements: D1PreparedStatement[] = [];
+
+      for (const site of data.sites) {
+        const newGroupId = groupMap.get(site.group_id);
         if (!newGroupId) {
-          console.warn(`无法为站点"${site.name}"找到对应的分组ID，已跳过`);
           stats.sites.skipped++;
           continue;
         }
 
-        // 检查该分组下是否已存在相同URL的站点
-        const existingSite = await this.getSiteByGroupIdAndUrl(newGroupId, site.url);
+        const key = `${newGroupId}\0${site.url}`;
+        const existingSite = existingSiteMap.get(key);
 
-        if (existingSite) {
-          // 如果存在相同URL的站点，可以选择更新或跳过
-          // 这里选择更新站点信息（名称、图标、描述等）
-          await this.updateSite(existingSite.id as number, {
-            name: site.name,
-            icon: site.icon,
-            description: site.description,
-            notes: site.notes,
-            // 不更新order_num以保持现有排序
-          });
-
+        if (existingSite && existingSite.id !== undefined) {
+          writeStatements.push(
+            this.db
+              .prepare(
+                'UPDATE sites SET name = ?, icon = ?, description = ?, notes = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
+              )
+              .bind(
+                site.name,
+                site.icon || '',
+                site.description || '',
+                site.notes || '',
+                existingSite.id
+              )
+          );
           stats.sites.updated++;
         } else {
-          // 如果不存在相同URL的站点，创建新站点
-          await this.createSite({
-            ...site,
-            id: undefined, // 不使用旧ID
-            group_id: newGroupId,
-          });
-
+          writeStatements.push(
+            this.db
+              .prepare(
+                `INSERT INTO sites (group_id, name, url, icon, description, notes, order_num, is_public)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+              )
+              .bind(
+                newGroupId,
+                site.name,
+                site.url,
+                site.icon || '',
+                site.description || '',
+                site.notes || '',
+                site.order_num,
+                site.is_public ?? 1
+              )
+          );
+          // 防止同一次导入文件内重复 URL 插入两次
+          existingSiteMap.set(key, { ...site, group_id: newGroupId });
           stats.sites.created++;
         }
       }
 
-      // 导入配置数据
+      // 4. 收集配置写入语句
+      const INTERNAL_CONFIG_KEYS = new Set(['DB_INITIALIZED', 'DB_SCHEMA_VERSION']);
       for (const [key, value] of Object.entries(data.configs)) {
-        if (key !== 'DB_INITIALIZED' && !key.startsWith('ai.')) {
-          // 跳过数据库初始化标志和旧版本中已经退役的配置。
-          await this.setConfig(key, value);
+        if (!INTERNAL_CONFIG_KEYS.has(key) && !key.startsWith('ai.') && typeof value === 'string') {
+          writeStatements.push(
+            this.db
+              .prepare(
+                `INSERT INTO configs (key, value, updated_at)
+                 VALUES (?, ?, CURRENT_TIMESTAMP)
+                 ON CONFLICT(key)
+                 DO UPDATE SET value = ?, updated_at = CURRENT_TIMESTAMP`
+              )
+              .bind(key, value, value)
+          );
         }
+      }
+
+      // 5. 分批事务提交（每批 50 条，防止单批过大）
+      const BATCH_SIZE = 50;
+      for (let i = 0; i < writeStatements.length; i += BATCH_SIZE) {
+        const chunk = writeStatements.slice(i, i + BATCH_SIZE);
+        await this.db.batch(chunk);
       }
 
       return {

@@ -8,19 +8,24 @@ import {
   Typography,
   Divider,
   Tooltip,
+  ButtonBase,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
 import SettingsIcon from '@mui/icons-material/Settings';
 import LogoutIcon from '@mui/icons-material/Logout';
+import LoginIcon from '@mui/icons-material/Login';
 import FolderIcon from '@mui/icons-material/Folder';
 import AppsIcon from '@mui/icons-material/Apps';
-import SearchBox from '../SearchBox';
+import StarIcon from '@mui/icons-material/Star';
+import SearchIcon from '@mui/icons-material/Search';
+import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import type { Group, Site } from '../../API/http';
-import type { SearchResultItem } from '../../utils/search';
 
 interface SidebarProps {
   groups: Group[];
   activeGroupId: number | null;
+  isFavoritesView?: boolean;
+  favoriteCount?: number;
   isAuthenticated: boolean;
   viewMode: 'authenticated' | 'readonly';
   /** 是否处于游客会话（只读浏览公开内容） */
@@ -30,9 +35,11 @@ interface SidebarProps {
   onAddGroup: () => void;
   onOpenSettings: () => void;
   onLogout: () => void;
-  onSearchResultClick: (result: SearchResultItem) => void;
+  onOpenSearch: () => void;
   /** 展示全部分组 */
   onShowAll: () => void;
+  /** 展示我的收藏 */
+  onShowFavorites?: () => void;
   /** 移动端完成选择后关闭抽屉 */
   onSidebarCollapse?: () => void;
 }
@@ -40,6 +47,8 @@ interface SidebarProps {
 const Sidebar = memo(function Sidebar({
   groups,
   activeGroupId,
+  isFavoritesView = false,
+  favoriteCount = 0,
   isAuthenticated,
   viewMode,
   isGuestMode = false,
@@ -48,13 +57,14 @@ const Sidebar = memo(function Sidebar({
   onAddGroup,
   onOpenSettings,
   onLogout,
-  onSearchResultClick,
+  onOpenSearch,
   onShowAll,
+  onShowFavorites,
   onSidebarCollapse,
 }: SidebarProps) {
-  const sites: Site[] = useMemo(
-    () => (groups as Array<Group & { sites?: Site[] }>).flatMap((g) => g.sites || []),
-    [groups]
+  const isMac = useMemo(
+    () => typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent),
+    []
   );
 
   // 搜索框显隐由个性化设置控制（site.searchBoxEnabled）：总开关关闭则管理员也看不到；
@@ -78,7 +88,7 @@ const Sidebar = memo(function Sidebar({
     >
       <Box
         sx={{
-          minHeight: 76,
+          minHeight: 72,
           px: 2,
           display: 'flex',
           alignItems: 'center',
@@ -100,9 +110,10 @@ const Sidebar = memo(function Sidebar({
             fontWeight: 750,
             fontSize: '15px',
             boxShadow: '0 5px 16px var(--color-accent-muted)',
+            flexShrink: 0,
           }}
         >
-          N
+          {(configs['site.name'] || 'N').charAt(0).toUpperCase()}
         </Box>
         <Box sx={{ minWidth: 0 }}>
           <Typography
@@ -123,24 +134,58 @@ const Sidebar = memo(function Sidebar({
         </Box>
       </Box>
 
-      {/* 搜索框（site.searchBoxEnabled / site.searchBoxGuestEnabled） */}
+      {/* 居中 Command Palette 搜索入口条（取代原先在 264px 窄栏中严重挤压的输入框） */}
       {showSearchBox && (
         <Box sx={{ p: 1.5 }}>
-          <SearchBox
-            groups={groups.map((g) => ({
-              id: g.id,
-              name: g.name,
-              order_num: g.order_num,
-              is_public: g.is_public,
-              created_at: g.created_at,
-              updated_at: g.updated_at,
-            }))}
-            sites={sites}
-            onInternalResultClick={(result) => {
-              onSearchResultClick(result);
+          <ButtonBase
+            onClick={() => {
               onSidebarCollapse?.();
+              onOpenSearch();
             }}
-          />
+            aria-label='打开搜索面板'
+            sx={{
+              width: '100%',
+              px: 1.5,
+              py: 1,
+              borderRadius: 'var(--radius-md)',
+              bgcolor: 'var(--color-card)',
+              border: '1px solid var(--color-border)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 1,
+              color: 'var(--text-tertiary)',
+              transition: 'border-color 150ms ease, background-color 150ms ease',
+              '&:hover': {
+                bgcolor: 'var(--color-card-hover)',
+                borderColor: 'var(--color-border-strong)',
+                color: 'var(--text-secondary)',
+              },
+            }}
+          >
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
+              <SearchIcon sx={{ fontSize: 17, flexShrink: 0 }} />
+              <Typography variant='body2' noWrap sx={{ fontSize: '13px', color: 'inherit' }}>
+                搜索站点或分组…
+              </Typography>
+            </Box>
+            <Box
+              component='kbd'
+              sx={{
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                fontSize: '11px',
+                px: 0.75,
+                py: 0.15,
+                borderRadius: '5px',
+                bgcolor: 'var(--color-surface)',
+                border: '1px solid var(--color-border)',
+                color: 'var(--text-tertiary)',
+                flexShrink: 0,
+              }}
+            >
+              {isMac ? '⌘K' : 'Ctrl K'}
+            </Box>
+          </ButtonBase>
         </Box>
       )}
 
@@ -154,12 +199,12 @@ const Sidebar = memo(function Sidebar({
               onShowAll();
               onSidebarCollapse?.();
             }}
-            selected={activeGroupId === null}
+            selected={activeGroupId === null && !isFavoritesView}
             sx={{
               borderRadius: 'var(--radius-md)',
               mx: 0.5,
               mb: 0.25,
-              minHeight: 44,
+              minHeight: 42,
               '&.Mui-selected': {
                 bgcolor: 'var(--color-accent-dim)',
                 color: 'var(--color-accent)',
@@ -183,6 +228,65 @@ const Sidebar = memo(function Sidebar({
               }}
             />
           </ListItemButton>
+
+          {/* 我的收藏虚拟分组：有收藏时提供跨组聚合入口 */}
+          {favoriteCount > 0 && onShowFavorites && (
+            <ListItemButton
+              onClick={() => {
+                onShowFavorites();
+                onSidebarCollapse?.();
+              }}
+              selected={isFavoritesView}
+              sx={{
+                borderRadius: 'var(--radius-md)',
+                mx: 0.5,
+                mb: 0.25,
+                minHeight: 42,
+                '&.Mui-selected': {
+                  bgcolor: 'var(--color-accent-dim)',
+                  color: 'var(--color-accent)',
+                  boxShadow: 'inset 3px 0 0 var(--color-accent)',
+                  '&:hover': {
+                    bgcolor: 'var(--color-accent-dim)',
+                  },
+                },
+              }}
+            >
+              <ListItemIcon
+                sx={{ minWidth: 32, color: isFavoritesView ? 'inherit' : 'var(--color-warning)' }}
+              >
+                <StarIcon fontSize='small' />
+              </ListItemIcon>
+              <ListItemText
+                primary='我的收藏'
+                primaryTypographyProps={{
+                  fontFamily: 'var(--font-heading)',
+                  fontSize: '14px',
+                  fontWeight: 500,
+                  noWrap: true,
+                }}
+              />
+              <Typography
+                variant='caption'
+                className='tabular-nums'
+                sx={{
+                  fontFamily: 'var(--font-body)',
+                  color: 'var(--text-secondary)',
+                  fontSize: '11px',
+                  bgcolor: 'var(--color-border)',
+                  px: 0.75,
+                  py: 0.25,
+                  borderRadius: '10px',
+                  minWidth: 22,
+                  textAlign: 'center',
+                  fontWeight: 500,
+                }}
+              >
+                {favoriteCount}
+              </Typography>
+            </ListItemButton>
+          )}
+
           {groups.map((group) => (
             <Tooltip
               key={group.id}
@@ -194,12 +298,12 @@ const Sidebar = memo(function Sidebar({
                   onGroupClick(group.id as number);
                   onSidebarCollapse?.();
                 }}
-                selected={activeGroupId === group.id}
+                selected={!isFavoritesView && activeGroupId === group.id}
                 sx={{
                   borderRadius: 'var(--radius-md)',
                   mx: 0.5,
                   mb: 0.25,
-                  minHeight: 44,
+                  minHeight: 42,
                   '&.Mui-selected': {
                     bgcolor: 'var(--color-accent-dim)',
                     color: 'var(--color-accent)',
@@ -214,16 +318,29 @@ const Sidebar = memo(function Sidebar({
                   <FolderIcon fontSize='small' />
                 </ListItemIcon>
                 <ListItemText
-                  primary={group.name}
-                  primaryTypographyProps={{
-                    fontFamily: 'var(--font-heading)',
-                    fontSize: '14px',
-                    fontWeight: 500,
-                    noWrap: true,
-                  }}
+                  primary={
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0 }}>
+                      <Typography
+                        noWrap
+                        sx={{
+                          fontFamily: 'var(--font-heading)',
+                          fontSize: '14px',
+                          fontWeight: 500,
+                        }}
+                      >
+                        {group.name}
+                      </Typography>
+                      {isAuthenticated && group.is_public === 0 && (
+                        <LockOutlinedIcon
+                          sx={{ fontSize: 13, color: 'var(--text-tertiary)', flexShrink: 0 }}
+                        />
+                      )}
+                    </Box>
+                  }
                 />
                 <Typography
                   variant='caption'
+                  className='tabular-nums'
                   sx={{
                     fontFamily: 'var(--font-body)',
                     color: 'var(--text-secondary)',
@@ -250,7 +367,10 @@ const Sidebar = memo(function Sidebar({
       <Box sx={{ p: 1 }}>
         {isAuthenticated && (
           <ListItemButton
-            onClick={onAddGroup}
+            onClick={() => {
+              onSidebarCollapse?.();
+              onAddGroup();
+            }}
             sx={{
               borderRadius: 'var(--radius-md)',
               mb: 0.5,
@@ -274,11 +394,14 @@ const Sidebar = memo(function Sidebar({
 
         {isAuthenticated && (
           <ListItemButton
-            onClick={onOpenSettings}
+            onClick={() => {
+              onSidebarCollapse?.();
+              onOpenSettings();
+            }}
             sx={{
               borderRadius: 'var(--radius-md)',
               mb: 0.5,
-              '&:hover': { bgcolor: 'rgba(255,255,255,0.05)' },
+              '&:hover': { bgcolor: 'var(--color-card-hover)' },
             }}
           >
             <ListItemIcon sx={{ minWidth: 32, color: 'var(--text-secondary)' }}>
@@ -319,11 +442,11 @@ const Sidebar = memo(function Sidebar({
               onClick={onLogout}
               sx={{
                 borderRadius: 'var(--radius-md)',
-                '&:hover': { bgcolor: 'rgba(255,255,255,0.05)' },
+                '&:hover': { bgcolor: 'var(--color-card-hover)' },
               }}
             >
               <ListItemIcon sx={{ minWidth: 32, color: 'var(--text-secondary)' }}>
-                <SettingsIcon fontSize='small' />
+                <LoginIcon fontSize='small' />
               </ListItemIcon>
               <ListItemText
                 primary={isGuestMode ? '登录管理员' : '管理员登录'}
@@ -342,7 +465,7 @@ const Sidebar = memo(function Sidebar({
             sx={{
               borderRadius: 'var(--radius-md)',
               color: 'var(--color-destructive)',
-              '&:hover': { bgcolor: 'rgba(239,68,68,0.1)' },
+              '&:hover': { bgcolor: 'var(--color-destructive-dim)' },
             }}
           >
             <ListItemIcon sx={{ minWidth: 32, color: 'inherit' }}>

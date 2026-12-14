@@ -403,6 +403,14 @@ export class MockNavigationClient {
     return true;
   }
 
+  async setConfigs(configs: Record<string, string>): Promise<boolean> {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    Object.entries(configs).forEach(([key, value]) => {
+      mockConfigs[key] = value;
+    });
+    return true;
+  }
+
   async deleteConfig(key: string): Promise<boolean> {
     await new Promise((resolve) => setTimeout(resolve, 200));
     if (key in mockConfigs) {
@@ -427,8 +435,14 @@ export class MockNavigationClient {
   // ========== 新增功能 API ==========
 
   // 链接检测
-  async checkLinks(urls: string[]): Promise<{ success: boolean; results: LinkCheckResult[] }> {
+  async checkLinks(
+    urls: string[],
+    signal?: AbortSignal
+  ): Promise<{ success: boolean; results: LinkCheckResult[] }> {
     await new Promise((resolve) => setTimeout(resolve, 500));
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
     // 模拟检测结果
     const results = urls.map((url) => ({
       url,

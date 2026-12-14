@@ -40,24 +40,27 @@ export default function BookmarkletGuide({
 }: BookmarkletGuideProps) {
   // 允许用户自定义导航站URL
   const [customUrl, setCustomUrl] = useState(siteUrl);
+  const [copied, setCopied] = useState(false);
 
-  // 核心优化：生成基于 window.open 的书签脚本，绕过 CSP 限制并支持交互式弹窗选择
-  const bookmarkletCode = `javascript:(function(){
-  const t=document.title;
-  const u=window.location.href;
-  const i=(document.querySelector('link[rel*="icon"]')||document.querySelector('link[rel="shortcut icon"]'))?.href||'';
-  const d=document.querySelector('meta[name="description"]')?.content||'';
-  const popup=window.open('${customUrl}/?add_bookmark=true&title='+encodeURIComponent(t)+'&url='+encodeURIComponent(u)+'&icon='+encodeURIComponent(i)+'&description='+encodeURIComponent(d),'navihive_bookmarklet','width=520,height=600,scrollbars=yes,resizable=yes');
-  if(!popup){alert('✗ 弹出窗口被阻止，请允许此网站的弹出式窗口！');}
-})();`;
+  // 规范化并安全编码导航站地址，防止特殊字符破坏脚本语法
+  const safeBaseUrl = JSON.stringify(customUrl.trim().replace(/\/+$/, ''));
+
+  // 生成基于 window.open 的书签脚本（避免引号破坏 HTML 属性）
+  const bookmarkletCode = `javascript:(function(){const t=document.title,u=window.location.href,i=(document.querySelector('link[rel*=icon]')||document.querySelector('link[rel=icon]'))?.href||'',d=document.querySelector('meta[name=description]')?.content||'';const popup=window.open(${safeBaseUrl}+'/?add_bookmark=true&title='+encodeURIComponent(t)+'&url='+encodeURIComponent(u)+'&icon='+encodeURIComponent(i)+'&description='+encodeURIComponent(d),'navihive_bookmarklet','width=520,height=600,scrollbars=yes,resizable=yes');if(!popup){alert('弹出窗口被阻止，请允许此网站的弹出式窗口！');}})();`;
+
+  const escapeHtmlAttr = (str: string) =>
+    str.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
   const handleCopyCode = () => {
     navigator.clipboard.writeText(bookmarkletCode).then(() => {
-      alert('脚本代码已复制到剪贴板！');
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
     });
   };
 
   const handleDownload = () => {
+    const escapedHref = escapeHtmlAttr(bookmarkletCode);
+    const escapedText = escapeHtmlAttr(bookmarkletCode);
     const htmlContent = `<!DOCTYPE html>
 <html>
 <head><meta charset="UTF-8"><title>安装书签脚本 - 导航站</title></head>
@@ -65,7 +68,7 @@ export default function BookmarkletGuide({
   <div style="background: white; border-radius: 16px; padding: 40px 30px; box-shadow: 0 4px 20px rgba(0,0,0,0.1);">
     <h1 style="font-size: 24px; margin: 0 0 8px;">📥 一键收藏书签脚本</h1>
     <p style="color: #666; margin-bottom: 30px;">将下方按钮拖拽到浏览器书签栏即可安装</p>
-    <a href="${bookmarkletCode}"
+    <a href="${escapedHref}"
        style="display: inline-block; padding: 14px 28px; background: #22C55E; color: white;
               text-decoration: none; border-radius: 8px; font-size: 18px; cursor: grab;
               box-shadow: 0 2px 8px rgba(34,197,94,0.3);">
@@ -79,7 +82,7 @@ export default function BookmarkletGuide({
       手动创建书签：新建书签 → 名称填"收藏到导航站" → URL粘贴下方代码
     </p>
     <div style="background: #1a1a2e; color: #e0e0e0; border-radius: 8px; padding: 16px; font-size: 12px; text-align: left; word-break: break-all; max-height: 200px; overflow: auto;">
-      ${bookmarkletCode}
+      ${escapedText}
     </div>
   </div>
 </body>
@@ -203,9 +206,10 @@ export default function BookmarkletGuide({
                 size='small'
                 startIcon={<ContentCopyIcon />}
                 onClick={handleCopyCode}
+                color={copied ? 'success' : 'primary'}
                 sx={{ mt: 1 }}
               >
-                复制代码
+                {copied ? '已复制到剪贴板' : '复制代码'}
               </Button>
             </StepContent>
           </Step>

@@ -7,41 +7,54 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
+# Dependencies & Build outputs
 node_modules
 dist
 dist-ssr
+coverage
+*.tsbuildinfo
 *.local
 
-# VitePress cache
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+
+# VitePress cache & build outputs
 .vitepress/cache
 .vitepress/dist
+docs/.vitepress/cache
+docs/.vitepress/dist
 
-# Editor directories and files
+# Editor & OS files
 .vscode/*
 !.vscode/extensions.json
 .idea
 .DS_Store
+._*
+Thumbs.db
 *.suo
 *.ntvs*
 *.njsproj
 *.sln
 *.sw?
 
-# wrangler files
+# Cloudflare Wrangler & Lockfiles
 .wrangler
-.dev.vars*
 npm-lock.yaml
 package-lock.json
 wrangler.jsonc
 wrangler.test.jsonc
 
+# Local notes
 开发调试.md
 UPDATE.md
 NEXT.md
 
-# 工具生成目录
+# Local AI / Agent tool files
 .codegraph/
-
-# VitePress 构建产物
-docs/.vitepress/cache
-docs/.vitepress/dist
+.superpowers/
+.reasonix/
+.claude/settings.local.json
