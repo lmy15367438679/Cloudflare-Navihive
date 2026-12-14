@@ -1,37 +1,39 @@
 import { createTheme } from '@mui/material/styles';
-import { tokens } from './tokens';
+import { getThemePreset, tokens } from './tokens';
 
-export function createAppTheme(darkMode: boolean) {
+export function createAppTheme(darkMode: boolean, themePresetKey?: string) {
   const isDark = darkMode;
-  const c = isDark ? tokens.color : tokens.light;
+  const preset = getThemePreset(themePresetKey);
+  const p = isDark ? preset.dark : preset.light;
+  const base = isDark ? tokens.color : tokens.light;
   const t = isDark ? tokens.text : tokens.light.text;
 
   return createTheme({
     palette: {
       mode: isDark ? 'dark' : 'light',
       primary: {
-        main: c.accent,
-        contrastText: t.onAccent,
+        main: p.accent,
+        contrastText: p.onAccent,
       },
-      secondary: { main: c.muted },
-      error: { main: c.destructive },
-      success: { main: c.success },
-      warning: { main: c.warning },
-      info: { main: c.info },
+      secondary: { main: base.muted },
+      error: { main: base.destructive },
+      success: { main: base.success },
+      warning: { main: base.warning },
+      info: { main: base.info },
       background: {
-        default: c.canvas,
-        paper: c.card,
+        default: p.canvas,
+        paper: p.card,
       },
       text: {
         primary: t.primary,
         secondary: t.secondary,
         disabled: t.disabled,
       },
-      divider: c.border,
+      divider: p.border,
       action: {
-        hover: c.cardHover,
-        selected: c.accentDim,
-        focus: c.accentDim,
+        hover: p.cardHover,
+        selected: p.accentDim,
+        focus: p.accentDim,
       },
     },
     shape: {
@@ -129,7 +131,7 @@ export function createAppTheme(darkMode: boolean) {
           },
           containedPrimary: {
             '&:hover': {
-              backgroundColor: c.accentHover,
+              backgroundColor: p.accentHover,
             },
           },
         },
@@ -149,7 +151,17 @@ export function createAppTheme(darkMode: boolean) {
           },
         },
       },
+      MuiModal: {
+        defaultProps: {
+          // 禁止弹窗/菜单/抽屉锁死 body 滚动并注入 padding-right，
+          // 彻底消除长页面打开搜索框或设置弹窗时卡片横向位移与右侧遮罩白边
+          disableScrollLock: true,
+        },
+      },
       MuiDialog: {
+        defaultProps: {
+          disableScrollLock: true,
+        },
         styleOverrides: {
           paper: {
             backgroundColor: 'var(--color-elevated)',
@@ -169,12 +181,20 @@ export function createAppTheme(darkMode: boolean) {
         },
       },
       MuiMenu: {
+        defaultProps: {
+          disableScrollLock: true,
+        },
         styleOverrides: {
           paper: {
             border: '1px solid var(--color-border)',
             borderRadius: 'var(--radius-md)',
             boxShadow: 'var(--shadow-lg)',
           },
+        },
+      },
+      MuiPopover: {
+        defaultProps: {
+          disableScrollLock: true,
         },
       },
       MuiOutlinedInput: {

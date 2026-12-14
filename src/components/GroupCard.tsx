@@ -582,32 +582,47 @@ const GroupCard = memo(function GroupCard({
             </Button>
           ) : (
             sortMode === 'None' &&
-            viewMode === 'edit' && ( // 只在编辑模式显示按钮
+            viewMode === 'edit' && ( // 编辑模式使用克制的轻量工具条，突出书签卡片本身
               <>
                 {onAddSite && group.id && (
                   <Button
-                    variant='contained'
-                    color='primary'
+                    variant='text'
                     size='small'
                     onClick={() => onAddSite(group.id)}
-                    startIcon={<AddIcon />}
+                    startIcon={<AddIcon sx={{ fontSize: 16 }} />}
                     sx={{
                       minWidth: 'auto',
-                      fontSize: { xs: '0.75rem', sm: '0.875rem' },
+                      px: 1.25,
+                      fontSize: { xs: '0.75rem', sm: '0.8125rem' },
+                      color: 'var(--color-accent)',
+                      bgcolor: 'var(--color-accent-dim)',
+                      border: '1px solid var(--color-accent-muted)',
+                      '&:hover': {
+                        bgcolor: 'var(--color-accent)',
+                        color: 'var(--text-on-accent)',
+                        borderColor: 'var(--color-accent)',
+                      },
                     }}
                   >
                     添加卡片
                   </Button>
                 )}
                 <Button
-                  variant='outlined'
-                  color='primary'
+                  variant='text'
                   size='small'
-                  startIcon={<SortIcon />}
+                  startIcon={<SortIcon sx={{ fontSize: 16 }} />}
                   onClick={handleSortClick}
                   sx={{
                     minWidth: 'auto',
-                    fontSize: { xs: '0.75rem', sm: '0.875rem' },
+                    px: 1.25,
+                    fontSize: { xs: '0.75rem', sm: '0.8125rem' },
+                    color: 'var(--text-secondary)',
+                    border: '1px solid var(--color-border)',
+                    '&:hover': {
+                      color: 'var(--text-primary)',
+                      bgcolor: 'var(--color-card-hover)',
+                      borderColor: 'var(--color-border-strong)',
+                    },
                   }}
                 >
                   排序
@@ -616,13 +631,19 @@ const GroupCard = memo(function GroupCard({
                 {onUpdateGroup && onDeleteGroup && (
                   <Tooltip title='编辑分组'>
                     <IconButton
-                      color='primary'
                       onClick={handleEditClick}
                       size='small'
-                      sx={{ alignSelf: 'center' }}
+                      sx={{
+                        alignSelf: 'center',
+                        color: 'var(--text-tertiary)',
+                        '&:hover': {
+                          color: 'var(--color-accent)',
+                          bgcolor: 'var(--color-accent-dim)',
+                        },
+                      }}
                       aria-label='编辑分组'
                     >
-                      <EditIcon />
+                      <EditIcon sx={{ fontSize: 18 }} />
                     </IconButton>
                   </Tooltip>
                 )}

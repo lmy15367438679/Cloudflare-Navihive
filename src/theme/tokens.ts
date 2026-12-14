@@ -1,15 +1,7 @@
 /**
  * 设计令牌（Design Tokens）——单一事实来源
  *
- * 深色（默认）与浅色两套语义色板 + 圆角/间距/字体/阴影体系。
- * 所有组件统一通过 CSS 变量（--color-* / --text-* / --radius-* / --spacing-* / --shadow-*）
- * 或 tokens 对象引用，禁止在组件内硬编码色值。
- *
- * 可访问性约定：
- * - 正文/重要文本对比度 ≥ 4.5:1
- * - 次要/辅助文本对比度 ≥ 3:1
- * - 键盘焦点环使用 --color-focus-ring
- * - 模态遮罩使用 --color-overlay（40-60% 不透明度）
+ * 深色（默认）与浅色两套语义色板 + 5 套和谐主题预设（含微妙色温联动底色）。
  */
 export const tokens = {
   color: {
@@ -102,29 +94,32 @@ export const tokens = {
 
 export type ThemePresetKey = 'terracotta' | 'indigo' | 'forest' | 'graphite' | 'plum';
 
+export interface ThemePresetPalette {
+  canvas: string;
+  surface: string;
+  card: string;
+  cardHover: string;
+  elevated: string;
+  elevatedHover: string;
+  accent: string;
+  accentHover: string;
+  accentDim: string;
+  accentMuted: string;
+  onAccent: string;
+  border: string;
+  borderStrong: string;
+}
+
 export interface ThemePreset {
   key: ThemePresetKey;
   name: string;
   description: string;
-  dark: {
-    accent: string;
-    accentHover: string;
-    accentDim: string;
-    accentMuted: string;
-    onAccent: string;
-  };
-  light: {
-    accent: string;
-    accentHover: string;
-    accentDim: string;
-    accentMuted: string;
-    onAccent: string;
-  };
+  dark: ThemePresetPalette;
+  light: ThemePresetPalette;
 }
 
 /**
- * 5 套内置纯 CSS 变量主题预设：
- * 切换时仅更新 <html data-theme="...">，零 React 重渲染、零 Emotion 样式重建。
+ * 5 套完整主题预设（强调色 + 微妙色温同步的底色/卡片/边框，同时同步 MUI palette）
  */
 export const THEME_PRESETS: readonly ThemePreset[] = [
   {
@@ -132,18 +127,34 @@ export const THEME_PRESETS: readonly ThemePreset[] = [
     name: '暖墨陶土',
     description: '默认暖调纸感',
     dark: {
-      accent: '#E29A70',
-      accentHover: '#EAA983',
-      accentDim: 'rgba(226, 154, 112, 0.13)',
-      accentMuted: 'rgba(226, 154, 112, 0.34)',
-      onAccent: '#25150E',
+      canvas: tokens.color.canvas,
+      surface: tokens.color.surface,
+      card: tokens.color.card,
+      cardHover: tokens.color.cardHover,
+      elevated: tokens.color.elevated,
+      elevatedHover: tokens.color.elevatedHover,
+      accent: tokens.color.accent,
+      accentHover: tokens.color.accentHover,
+      accentDim: tokens.color.accentDim,
+      accentMuted: tokens.color.accentMuted,
+      onAccent: tokens.text.onAccent,
+      border: tokens.color.border,
+      borderStrong: tokens.color.borderStrong,
     },
     light: {
-      accent: '#9A4F2E',
-      accentHover: '#7E3E24',
-      accentDim: 'rgba(154, 79, 46, 0.1)',
-      accentMuted: 'rgba(154, 79, 46, 0.3)',
-      onAccent: '#FFFFFF',
+      canvas: tokens.light.canvas,
+      surface: tokens.light.surface,
+      card: tokens.light.card,
+      cardHover: tokens.light.cardHover,
+      elevated: tokens.light.elevated,
+      elevatedHover: tokens.light.elevatedHover,
+      accent: tokens.light.accent,
+      accentHover: tokens.light.accentHover,
+      accentDim: tokens.light.accentDim,
+      accentMuted: tokens.light.accentMuted,
+      onAccent: tokens.light.text.onAccent,
+      border: tokens.light.border,
+      borderStrong: tokens.light.borderStrong,
     },
   },
   {
@@ -151,18 +162,34 @@ export const THEME_PRESETS: readonly ThemePreset[] = [
     name: '午夜靛蓝',
     description: '冷静科技感',
     dark: {
+      canvas: '#121520',
+      surface: '#171B29',
+      card: '#1C2132',
+      cardHover: '#22283C',
+      elevated: '#20263A',
+      elevatedHover: '#283047',
       accent: '#818CF8',
       accentHover: '#A5B4FC',
       accentDim: 'rgba(129, 140, 248, 0.15)',
       accentMuted: 'rgba(129, 140, 248, 0.36)',
       onAccent: '#11132B',
+      border: 'rgba(199, 210, 254, 0.11)',
+      borderStrong: 'rgba(199, 210, 254, 0.24)',
     },
     light: {
+      canvas: '#F1F3FA',
+      surface: '#E7EBF6',
+      card: '#FAFBFD',
+      cardHover: '#FFFFFF',
+      elevated: '#FFFFFF',
+      elevatedHover: '#F4F6FC',
       accent: '#4F46E5',
       accentHover: '#4338CA',
       accentDim: 'rgba(79, 70, 229, 0.1)',
       accentMuted: 'rgba(79, 70, 229, 0.28)',
       onAccent: '#FFFFFF',
+      border: 'rgba(30, 41, 82, 0.1)',
+      borderStrong: 'rgba(30, 41, 82, 0.2)',
     },
   },
   {
@@ -170,18 +197,34 @@ export const THEME_PRESETS: readonly ThemePreset[] = [
     name: '松林青绿',
     description: '舒缓护眼绿',
     dark: {
+      canvas: '#121916',
+      surface: '#17201C',
+      card: '#1C2722',
+      cardHover: '#223029',
+      elevated: '#202C26',
+      elevatedHover: '#27362F',
       accent: '#34D399',
       accentHover: '#6EE7B7',
       accentDim: 'rgba(52, 211, 153, 0.14)',
       accentMuted: 'rgba(52, 211, 153, 0.34)',
       onAccent: '#072219',
+      border: 'rgba(167, 243, 208, 0.11)',
+      borderStrong: 'rgba(167, 243, 208, 0.23)',
     },
     light: {
+      canvas: '#EFF5F2',
+      surface: '#E4EFE9',
+      card: '#F9FCFA',
+      cardHover: '#FFFFFF',
+      elevated: '#FFFFFF',
+      elevatedHover: '#F2F8F5',
       accent: '#059669',
       accentHover: '#047857',
       accentDim: 'rgba(5, 150, 105, 0.1)',
       accentMuted: 'rgba(5, 150, 105, 0.28)',
       onAccent: '#FFFFFF',
+      border: 'rgba(20, 60, 46, 0.1)',
+      borderStrong: 'rgba(20, 60, 46, 0.2)',
     },
   },
   {
@@ -189,18 +232,34 @@ export const THEME_PRESETS: readonly ThemePreset[] = [
     name: '极简石墨',
     description: '纯粹单色系',
     dark: {
+      canvas: '#141416',
+      surface: '#1A1A1D',
+      card: '#202024',
+      cardHover: '#27272C',
+      elevated: '#242429',
+      elevatedHover: '#2D2D33',
       accent: '#E4E4E7',
       accentHover: '#F4F4F5',
       accentDim: 'rgba(228, 228, 231, 0.12)',
       accentMuted: 'rgba(228, 228, 231, 0.3)',
       onAccent: '#18181B',
+      border: 'rgba(255, 255, 255, 0.1)',
+      borderStrong: 'rgba(255, 255, 255, 0.22)',
     },
     light: {
+      canvas: '#F4F4F5',
+      surface: '#EAEAEF',
+      card: '#FAFAFB',
+      cardHover: '#FFFFFF',
+      elevated: '#FFFFFF',
+      elevatedHover: '#F4F4F6',
       accent: '#27272A',
       accentHover: '#18181B',
       accentDim: 'rgba(39, 39, 42, 0.08)',
       accentMuted: 'rgba(39, 39, 42, 0.24)',
       onAccent: '#FFFFFF',
+      border: 'rgba(24, 24, 27, 0.1)',
+      borderStrong: 'rgba(24, 24, 27, 0.2)',
     },
   },
   {
@@ -208,39 +267,75 @@ export const THEME_PRESETS: readonly ThemePreset[] = [
     name: '暮光紫韵',
     description: '柔和优雅紫',
     dark: {
+      canvas: '#17141D',
+      surface: '#1E1A26',
+      card: '#241F2E',
+      cardHover: '#2B2537',
+      elevated: '#292334',
+      elevatedHover: '#322B40',
       accent: '#C084FC',
       accentHover: '#D8B4FE',
       accentDim: 'rgba(192, 132, 252, 0.15)',
       accentMuted: 'rgba(192, 132, 252, 0.35)',
       onAccent: '#220E35',
+      border: 'rgba(233, 213, 255, 0.11)',
+      borderStrong: 'rgba(233, 213, 255, 0.24)',
     },
     light: {
+      canvas: '#F5F2F9',
+      surface: '#ECE6F4',
+      card: '#FCFBFD',
+      cardHover: '#FFFFFF',
+      elevated: '#FFFFFF',
+      elevatedHover: '#F7F4FB',
       accent: '#7C3AED',
       accentHover: '#6D28D9',
       accentDim: 'rgba(124, 58, 237, 0.1)',
       accentMuted: 'rgba(124, 58, 237, 0.28)',
       onAccent: '#FFFFFF',
+      border: 'rgba(59, 32, 92, 0.1)',
+      borderStrong: 'rgba(59, 32, 92, 0.2)',
     },
   },
 ] as const;
+
+export function getThemePreset(key?: string): ThemePreset {
+  return THEME_PRESETS.find((p) => p.key === key) ?? THEME_PRESETS[0]!;
+}
 
 const themePresetCss = THEME_PRESETS.filter((p) => p.key !== 'terracotta')
   .map(
     (p) => `
 html[data-theme='${p.key}'] {
+  --color-canvas: ${p.dark.canvas};
+  --color-surface: ${p.dark.surface};
+  --color-card: ${p.dark.card};
+  --color-card-hover: ${p.dark.cardHover};
+  --color-elevated: ${p.dark.elevated};
+  --color-elevated-hover: ${p.dark.elevatedHover};
   --color-accent: ${p.dark.accent};
   --color-accent-hover: ${p.dark.accentHover};
   --color-accent-dim: ${p.dark.accentDim};
   --color-accent-muted: ${p.dark.accentMuted};
   --color-focus-ring: ${p.dark.accent};
+  --color-border: ${p.dark.border};
+  --color-border-strong: ${p.dark.borderStrong};
   --text-on-accent: ${p.dark.onAccent};
 }
 html.light[data-theme='${p.key}'] {
+  --color-canvas: ${p.light.canvas};
+  --color-surface: ${p.light.surface};
+  --color-card: ${p.light.card};
+  --color-card-hover: ${p.light.cardHover};
+  --color-elevated: ${p.light.elevated};
+  --color-elevated-hover: ${p.light.elevatedHover};
   --color-accent: ${p.light.accent};
   --color-accent-hover: ${p.light.accentHover};
   --color-accent-dim: ${p.light.accentDim};
   --color-accent-muted: ${p.light.accentMuted};
   --color-focus-ring: ${p.light.accent};
+  --color-border: ${p.light.border};
+  --color-border-strong: ${p.light.borderStrong};
   --text-on-accent: ${p.light.onAccent};
 }`
   )

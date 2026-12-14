@@ -52,6 +52,7 @@ import {
 } from '@dnd-kit/sortable';
 // Material UI 导入
 import { createAppTheme } from './theme/theme';
+import { getThemePreset } from './theme/tokens';
 import {
   Container,
   Typography,
@@ -155,8 +156,6 @@ function App() {
   }, []);
 
   const darkMode = themePreference === 'system' ? systemPrefersDark : themePreference === 'dark';
-
-  const theme = useMemo(() => createAppTheme(darkMode), [darkMode]);
 
   const toggleTheme = useCallback(() => {
     setThemePreference((prev) => {
@@ -288,6 +287,11 @@ function App() {
   );
   const [previewConfigs, setPreviewConfigs] = useState<Record<string, string> | null>(null);
   const effectiveConfigs = previewConfigs ?? configs;
+  const activeThemePreset = effectiveConfigs['site.themePreset'] || 'terracotta';
+  const theme = useMemo(
+    () => createAppTheme(darkMode, activeThemePreset),
+    [darkMode, activeThemePreset]
+  );
 
   const fetchConfigs = useCallback(async () => {
     try {
@@ -889,9 +893,12 @@ function App() {
       html.classList.remove('dark');
       html.classList.add('light');
     }
+    const preset = getThemePreset(themePreset);
     const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-    if (themeMeta) themeMeta.content = darkMode ? '#181816' : '#F3F0E9';
-  }, [darkMode]);
+    if (themeMeta) {
+      themeMeta.content = darkMode ? preset.dark.canvas : preset.light.canvas;
+    }
+  }, [darkMode, themePreset]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('glass', glassEffect === 'true');

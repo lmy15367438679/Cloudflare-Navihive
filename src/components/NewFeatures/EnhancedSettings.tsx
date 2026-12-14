@@ -170,14 +170,27 @@ export default function EnhancedSettings({
 
   return (
     <>
-      <Dialog open={open} onClose={onClose} maxWidth='md' fullWidth>
-        <DialogTitle>
+      <Dialog
+        open={open}
+        onClose={onClose}
+        maxWidth='md'
+        fullWidth
+        slotProps={{
+          backdrop: {
+            sx: {
+              // 较轻的遮罩便于切换主题色板/壁纸时直接透过弹窗实时预览页面效果
+              bgcolor: 'rgba(0, 0, 0, 0.36)',
+            },
+          },
+        }}
+      >
+        <DialogTitle sx={{ pb: 1.25 }}>
           <Box display='flex' justifyContent='space-between' alignItems='center'>
             <Typography variant='h6' fontWeight='600'>
               个性化设置
             </Typography>
-            <IconButton onClick={onClose} size='small'>
-              <CloseIcon />
+            <IconButton onClick={onClose} size='small' aria-label='关闭设置'>
+              <CloseIcon fontSize='small' />
             </IconButton>
           </Box>
         </DialogTitle>
@@ -186,16 +199,40 @@ export default function EnhancedSettings({
         <Tabs
           value={tabValue}
           onChange={(_, v) => setTabValue(v)}
-          variant='scrollable'
-          scrollButtons='auto'
-          allowScrollButtonsMobile
-          sx={{ borderBottom: 1, borderColor: 'divider' }}
+          variant='fullWidth'
+          sx={{
+            borderBottom: 1,
+            borderColor: 'var(--color-border)',
+            minHeight: 46,
+            px: { xs: 0.5, sm: 2 },
+            '& .MuiTab-root': {
+              minHeight: 46,
+              minWidth: 0,
+              px: { xs: 0.75, sm: 1.5 },
+              fontSize: { xs: '12px', sm: '13.5px' },
+              fontWeight: 500,
+              color: 'var(--text-secondary)',
+              '&.Mui-selected': {
+                color: 'var(--color-accent)',
+                fontWeight: 600,
+              },
+            },
+            '& .MuiTabs-indicator': {
+              backgroundColor: 'var(--color-accent)',
+              height: 2,
+              borderRadius: '2px 2px 0 0',
+            },
+          }}
         >
-          <Tab icon={<SettingsIcon />} label='常规' />
-          <Tab icon={<WallpaperIcon />} label='壁纸' />
-          <Tab icon={<AnimationIcon />} label='动态效果' />
-          <Tab icon={<SpeedIcon />} label='性能优化' />
-          <Tab icon={<BugReportIcon />} label='开发者' />
+          <Tab icon={<SettingsIcon sx={{ fontSize: 17 }} />} iconPosition='start' label='常规' />
+          <Tab icon={<WallpaperIcon sx={{ fontSize: 17 }} />} iconPosition='start' label='壁纸' />
+          <Tab
+            icon={<AnimationIcon sx={{ fontSize: 17 }} />}
+            iconPosition='start'
+            label='动态效果'
+          />
+          <Tab icon={<SpeedIcon sx={{ fontSize: 17 }} />} iconPosition='start' label='性能优化' />
+          <Tab icon={<BugReportIcon sx={{ fontSize: 17 }} />} iconPosition='start' label='开发者' />
         </Tabs>
 
         <DialogContent>
@@ -204,12 +241,8 @@ export default function EnhancedSettings({
               {saveError}
             </Alert>
           )}
-          {/* 常规设置（网站设置 + 个性化设置合并后的入口） */}
+          {/* 常规设置 */}
           <TabPanel value={tabValue} index={0}>
-            <Alert severity='info' sx={{ mb: 2 }}>
-              网站标题、名称、搜索框等基础配置，以及按域名自动整理收藏。
-            </Alert>
-
             <TextField
               fullWidth
               size='small'
@@ -415,10 +448,6 @@ export default function EnhancedSettings({
 
           {/* 壁纸设置 */}
           <TabPanel value={tabValue} index={1}>
-            <Alert severity='info' sx={{ mb: 2 }}>
-              选择或自定义背景壁纸，让导航站更具个性。
-            </Alert>
-
             <Typography variant='subtitle2' gutterBottom>
               预设壁纸
             </Typography>
@@ -510,10 +539,6 @@ export default function EnhancedSettings({
 
           {/* 动态效果设置 */}
           <TabPanel value={tabValue} index={2}>
-            <Alert severity='info' sx={{ mb: 2 }}>
-              添加动态效果提升视觉体验。注意：过多动画可能影响性能。
-            </Alert>
-
             <FormControlLabel
               control={
                 <Switch
@@ -598,10 +623,6 @@ export default function EnhancedSettings({
 
           {/* 性能优化设置 */}
           <TabPanel value={tabValue} index={3}>
-            <Alert severity='info' sx={{ mb: 2 }}>
-              优化导航站的加载速度和运行性能，减少资源消耗。
-            </Alert>
-
             <FormControlLabel
               control={
                 <Switch

@@ -41,6 +41,7 @@ import {
 } from '../config/searchEngines';
 import type { Group, Site } from '../API/http';
 import { recordRecentSite } from '../utils/recent';
+import { getAvatarHue, getDisplayDomain, getIconProxyUrl } from '../utils/url';
 
 interface SearchDialogProps {
   open: boolean;
@@ -92,6 +93,80 @@ function highlightText(text: string, query: string): React.ReactNode {
     }
   }
   return text;
+}
+
+function ResultBadge({
+  type,
+  name,
+  url,
+  icon,
+  isSelected,
+}: {
+  type: 'site' | 'group';
+  name: string;
+  url?: string;
+  icon?: string;
+  isSelected: boolean;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  if (type === 'group') {
+    return (
+      <Box
+        sx={{
+          width: 30,
+          height: 30,
+          borderRadius: '8px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          bgcolor: isSelected ? 'var(--color-accent)' : 'var(--color-card)',
+          color: isSelected ? 'var(--text-on-accent)' : 'var(--color-accent)',
+          border: '1px solid var(--color-border)',
+        }}
+      >
+        <FolderIcon sx={{ fontSize: 16 }} />
+      </Box>
+    );
+  }
+
+  const iconHref = icon ? getIconProxyUrl(icon) : '';
+  if (iconHref && !imgFailed) {
+    return (
+      <Box
+        sx={{
+          width: 30,
+          height: 30,
+          p: '4px',
+          borderRadius: '8px',
+          bgcolor: 'rgba(255, 255, 255, 0.06)',
+          border: '1px solid var(--color-border)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <img
+          src={iconHref}
+          alt=''
+          loading='lazy'
+          onError={() => setImgFailed(true)}
+          style={{ width: '100%', height: '100%', objectFit: 'contain', borderRadius: 4 }}
+        />
+      </Box>
+    );
+  }
+
+  const hue = getAvatarHue((url ? getDisplayDomain(url) : '') || name);
+  return (
+    <Box
+      className='site-card-fallback'
+      sx={{ width: 30, height: 30, borderRadius: '8px', fontSize: '13px' }}
+      style={{ '--avatar-hue': String(hue) } as React.CSSProperties}
+    >
+      {name ? name.charAt(0).toUpperCase() : <LanguageIcon sx={{ fontSize: 15 }} />}
+    </Box>
+  );
 }
 
 export default function SearchDialog({
@@ -165,6 +240,7 @@ export default function SearchDialog({
           groupName: groupNameMap.get(s.group_id) || '未知分组',
           name: s.name,
           url: s.url,
+          icon: s.icon,
           description: s.description,
           notes: s.notes,
           matchedFields: [],
@@ -298,6 +374,12 @@ export default function SearchDialog({
       disableRestoreFocus
       transitionDuration={{ enter: 140, exit: 90 }}
       slotProps={{
+        backdrop: {
+          sx: {
+            bgcolor: 'rgba(0, 0, 0, 0.44)',
+            backdropFilter: 'blur(6px)',
+          },
+        },
         transition: {
           onEntered: focusInputSafely,
           onExited: () => {
@@ -309,6 +391,7 @@ export default function SearchDialog({
           sx: {
             overflow: 'hidden',
             borderRadius: 'var(--radius-xl)',
+            border: '1px solid var(--color-border-strong)',
           },
         },
       }}
@@ -631,26 +714,14 @@ export default function SearchDialog({
                     },
                   }}
                 >
-                  <ListItemIcon sx={{ minWidth: 36 }}>
-                    <Box
-                      sx={{
-                        width: 28,
-                        height: 28,
-                        borderRadius: '7px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        bgcolor: isSelected ? 'var(--color-accent)' : 'var(--color-card)',
-                        color: isSelected ? 'var(--text-on-accent)' : 'var(--color-accent)',
-                        border: '1px solid var(--color-border)',
-                      }}
-                    >
-                      {result.type === 'site' ? (
-                        <LanguageIcon sx={{ fontSize: 16 }} />
-                      ) : (
-                        <FolderIcon sx={{ fontSize: 16 }} />
-                      )}
-                    </Box>
+                  <ListItemIcon sx={{ minWidth: 40 }}>
+                    <ResultBadge
+                      type={result.type}
+                      name={result.name}
+                      url={result.url}
+                      icon={result.icon}
+                      isSelected={isSelected}
+                    />
                   </ListItemIcon>
                   <ListItemText
                     primary={
@@ -710,6 +781,25 @@ export default function SearchDialog({
                       </Box>
                     }
                   />
+                  {isSelected && (
+                    <Box
+                      component='kbd'
+                      sx={{
+                        ml: 1,
+                        px: 0.75,
+                        py: 0.2,
+                        fontSize: '11px',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        borderRadius: '5px',
+                        bgcolor: 'var(--color-card)',
+                        border: '1px solid var(--color-border-strong)',
+                        color: 'var(--text-secondary)',
+                        flexShrink: 0,
+                      }}
+                    >
+                      ↵
+                    </Box>
+                  )}
                 </ListItemButton>
               );
             })}
