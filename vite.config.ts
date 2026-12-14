@@ -9,16 +9,8 @@ export default defineConfig({
   build: {
     // 缩短构建日志：跳过压缩后体积报告（仅影响 CI 输出，不影响产物）
     reportCompressedSize: false,
-    rollupOptions: {
-      output: {
-        manualChunks(id) {
-          if (!id.includes('node_modules')) return undefined;
-          if (id.includes('@dnd-kit')) return 'vendor-dnd';
-          if (id.includes('@mui') || id.includes('@emotion')) return 'vendor-mui';
-          if (id.includes('react-dom') || id.includes('/react/')) return 'vendor-react';
-          return undefined;
-        },
-      },
-    },
+    // 仅提高告警阈值，不手写易产生 vendor-react <-> vendor-mui 循环依赖的 manualChunks；
+    // 低频功能已通过 React.lazy 自动拆分独立 chunk。
+    chunkSizeWarningLimit: 800,
   },
 });
