@@ -106,6 +106,8 @@ export default function AppLayout({
               right: 0,
               bottom: 0,
               backgroundColor: `rgba(0, 0, 0, ${1 - Number(backgroundOpacity)})`,
+              backgroundImage:
+                'radial-gradient(ellipse at center, transparent 38%, rgba(0, 0, 0, 0.38) 100%)',
               zIndex: 1,
             },
           }}

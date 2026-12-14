@@ -482,3 +482,128 @@ html.light .site-card-fallback {
   content-visibility: auto;
   contain-intrinsic-size: auto 320px;
 }
+
+/* ===== 三种浏览布局模式（纯 CSS 切换，零 React 重渲染） ===== */
+/* 1. 紧凑列表视图（data-layout="list"）：单行横向紧凑排布，高信息密度 */
+html[data-layout='list'] .group-site-item {
+  width: 100% !important;
+  padding: 4px 8px !important;
+}
+
+@media (min-width: 900px) {
+  html[data-layout='list'] .group-site-item {
+    width: 50% !important;
+  }
+}
+
+html[data-layout='list'] .site-card {
+  min-height: 46px;
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
+}
+
+html[data-layout='list'] .site-card-icon,
+html[data-layout='list'] .site-card-fallback {
+  width: 26px;
+  height: 26px;
+  padding: 3px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+html[data-layout='list'] .site-card-body {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+html[data-layout='list'] .site-card-title-row {
+  flex-shrink: 0;
+  max-width: 48%;
+}
+
+html[data-layout='list'] .site-card-desc {
+  margin-top: 0;
+  -webkit-line-clamp: 1;
+  flex: 1;
+  min-width: 0;
+}
+
+/* 2. 极简图标墙视图（data-layout="icons"）：一屏展示更多常用入口 */
+html[data-layout='icons'] .group-site-item {
+  width: 33.33% !important;
+  padding: 6px !important;
+}
+
+@media (min-width: 600px) {
+  html[data-layout='icons'] .group-site-item {
+    width: 20% !important;
+  }
+}
+
+@media (min-width: 900px) {
+  html[data-layout='icons'] .group-site-item {
+    width: 16.66% !important;
+  }
+}
+
+@media (min-width: 1200px) {
+  html[data-layout='icons'] .group-site-item {
+    width: 12.5% !important;
+  }
+}
+
+html[data-layout='icons'] .site-card {
+  position: relative;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 92px;
+  padding: 12px 8px 10px;
+  gap: 4px;
+}
+
+html[data-layout='icons'] .site-card-link {
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  text-align: center;
+}
+
+html[data-layout='icons'] .site-card-icon,
+html[data-layout='icons'] .site-card-fallback {
+  width: 42px;
+  height: 42px;
+  padding: 6px;
+  border-radius: 12px;
+  font-size: 16px;
+}
+
+html[data-layout='icons'] .site-card-body {
+  width: 100%;
+}
+
+html[data-layout='icons'] .site-card-title-row {
+  justify-content: center;
+}
+
+html[data-layout='icons'] .site-card-title {
+  font-size: 12.5px;
+}
+
+html[data-layout='icons'] .site-card-desc {
+  display: none;
+}
+
+html[data-layout='icons'] .site-card-actions {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+html[data-layout='icons'] .site-card:hover .site-card-actions,
+html[data-layout='icons'] .site-card:focus-within .site-card-actions {
+  opacity: 1;
+}

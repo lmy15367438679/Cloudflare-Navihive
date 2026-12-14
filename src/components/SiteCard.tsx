@@ -41,8 +41,8 @@ interface SiteCardProps {
   isFavorite?: boolean;
   /** 切换收藏状态 */
   onToggleFavorite?: (siteId: number) => void;
-  /** 复制链接后的轻提示回调 */
-  onCopyUrl?: (url: string) => void;
+  /** 复制链接或 Markdown 后的轻提示回调 */
+  onCopyUrl?: (value: string, label?: string) => void;
   /** 点击站点记录最近访问 */
   onSiteVisit?: (siteId: number) => void;
   /** 图标懒加载开关（site.lazyLoadImages，默认关闭即 eager） */
@@ -178,12 +178,25 @@ const SiteCard = memo(function SiteCard({
     navigator.clipboard
       ?.writeText(site.url)
       .then(() => {
-        onCopyUrl?.(site.url);
+        onCopyUrl?.(site.url, '已复制站点链接');
       })
       .catch(() => {
         // 剪贴板不可用时静默忽略
       });
   }, [site.url, onCopyUrl]);
+
+  const handleCopyMarkdown = useCallback(() => {
+    if (!site.url) return;
+    const md = `[${site.name}](${site.url})`;
+    navigator.clipboard
+      ?.writeText(md)
+      .then(() => {
+        onCopyUrl?.(md, '已复制 Markdown 链接');
+      })
+      .catch(() => {
+        // 剪贴板不可用时静默忽略
+      });
+  }, [site.name, site.url, onCopyUrl]);
 
   const handleVisit = useCallback(() => {
     if (site.id != null) {
@@ -219,7 +232,8 @@ const SiteCard = memo(function SiteCard({
           setShowMoveDialog(true);
         }
       : undefined,
-    handleCopyLink
+    handleCopyLink,
+    handleCopyMarkdown
   );
 
   const cardClassName = [

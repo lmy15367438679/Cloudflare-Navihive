@@ -1,0 +1,17 @@
+{
+  "name": "NaviHive 个人导航站",
+  "short_name": "NaviHive",
+  "description": "清晰、安静、高效的个人网站导航目录与数字工作台",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#181816",
+  "theme_color": "#181816",
+  "icons": [
+    {
+      "src": "/vite.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

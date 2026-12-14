@@ -1,12 +1,16 @@
 {
-    "name": "my-react-app",
+    "name": "navihive",
     "private": true,
-    "version": "1.1.0",
+    "version": "1.2.0",
     "type": "module",
     "scripts": {
         "dev": "vite",
         "build": "tsc -b && vite build",
+        "typecheck": "tsc -b --noEmit",
         "lint": "eslint .",
+        "test": "vitest run",
+        "test:watch": "vitest",
+        "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
         "format": "prettier --write \"src/**/*.{js,jsx,ts,tsx,json,css,scss,md}\" \"worker/**/*.{js,ts}\" \"scripts/**/*.{js,ts}\"",
         "format:check": "prettier --check \"src/**/*.{js,jsx,ts,tsx,json,css,scss,md}\" \"worker/**/*.{js,ts}\" \"scripts/**/*.{js,ts}\"",
         "preview": "pnpm run build && vite preview",
@@ -24,15 +28,12 @@
         "@dnd-kit/utilities": "^3.2.2",
         "@emotion/react": "^11.14.0",
         "@emotion/styled": "^11.14.0",
-        "@fontsource/roboto": "^5.2.5",
         "@mui/icons-material": "^7.0.1",
         "@mui/material": "^7.0.1",
-        "@tailwindcss/vite": "^4.1.2",
         "@tanstack/react-virtual": "^3.14.10",
         "bcrypt-edge": "^0.1.1",
         "react": "^19.0.0",
-        "react-dom": "^19.0.0",
-        "tailwindcss": "^4.1.2"
+        "react-dom": "^19.0.0"
     },
     "devDependencies": {
         "@cloudflare/vite-plugin": "^1.0.0",
@@ -52,6 +53,7 @@
         "typescript-eslint": "^8.24.1",
         "vite": "^6.2.0",
         "vitepress": "^1.6.4",
+        "vitest": "^3.2.7",
         "vue": "^3.5.24",
         "wrangler": "^4.7.2"
     },

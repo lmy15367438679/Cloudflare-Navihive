@@ -88,6 +88,13 @@ export interface LinkCheckResult {
   duration?: number;
 }
 
+// 网页元信息自动提取结果（用于粘贴 URL 智能填充标题/描述/图标）
+export interface SiteMetadata {
+  title: string;
+  description: string;
+  icon: string;
+}
+
 // 新增配置接口
 export interface Config {
   key: string;

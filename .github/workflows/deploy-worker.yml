@@ -10,14 +10,22 @@ on:
       - 'LICENSE'
       - '.github/workflows/deploy-docs.yml'
 
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'LICENSE'
+
   workflow_dispatch:
 
 concurrency:
-  group: worker-deploy
+  group: worker-deploy-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  deploy:
+  verify-and-deploy:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -33,12 +41,25 @@ jobs:
           cache: 'pnpm'
 
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
+
+      - name: Check formatting
+        run: pnpm run format:check
+
+      - name: Lint
+        run: pnpm run lint
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Unit & Security Tests
+        run: pnpm run test
 
       - name: Build
         run: pnpm run build
 
       - name: Deploy to Cloudflare Workers
+        if: github.event_name != 'pull_request'
         run: npx wrangler deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

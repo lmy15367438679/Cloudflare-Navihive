@@ -5,80 +5,40 @@ import {
   type Group,
   type Site,
   type Env,
-  type LinkCheckResult,
 } from '../src/API/http';
+import {
+  SimpleRateLimiter,
+  buildAuthCookie,
+  extractAuthToken,
+  fetchUrlSafely,
+  getCorsHeaders,
+  isBlockedHost,
+  readCacheHeaders,
+} from './security';
+import {
+  normalizeExternalUrl,
+  parsePositiveIntId,
+  validateConfig,
+  validateExportData,
+  validateGroup,
+  validateLogin,
+  validateRequestBody,
+  validateSite,
+  type ConfigInput,
+  type GroupInput,
+  type LoginInput,
+  type SiteInput,
+} from './validators';
+import {
+  checkLinksConcurrent,
+  createErrorResponse,
+  createJsonResponse,
+  createResponse,
+  fetchPageMetadata,
+  log,
+} from './utils';
 
-/**
- * 简单的内存速率限制器
- * 注意: 这是基于单个 Worker 实例的内存限制，带自动过期清理防止内存无限增长
- */
-class SimpleRateLimiter {
-  private requests: Map<string, { count: number; resetTime: number }> = new Map();
-  private readonly maxRequests: number;
-  private readonly windowMs: number;
-  private readonly maxEntries: number;
-
-  constructor(maxRequests: number = 5, windowMinutes: number = 15, maxEntries: number = 1000) {
-    this.maxRequests = maxRequests;
-    this.windowMs = windowMinutes * 60 * 1000;
-    this.maxEntries = maxEntries;
-  }
-
-  private pruneExpired(now: number): void {
-    if (this.requests.size < this.maxEntries) return;
-    for (const [key, value] of this.requests.entries()) {
-      if (now > value.resetTime) {
-        this.requests.delete(key);
-      }
-    }
-    // 仍超上限则按插入顺序淘汰最旧条目
-    while (this.requests.size >= this.maxEntries) {
-      const oldestKey = this.requests.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.requests.delete(oldestKey);
-    }
-  }
-
-  /**
-   * 检查是否超过速率限制
-   */
-  check(identifier: string): boolean {
-    const now = Date.now();
-    this.pruneExpired(now);
-
-    const record = this.requests.get(identifier);
-    if (record && now > record.resetTime) {
-      this.requests.delete(identifier);
-    }
-
-    const current = this.requests.get(identifier) || {
-      count: 0,
-      resetTime: now + this.windowMs,
-    };
-
-    if (current.count >= this.maxRequests) {
-      return false;
-    }
-
-    current.count++;
-    this.requests.set(identifier, current);
-    return true;
-  }
-
-  reset(identifier: string): void {
-    this.requests.delete(identifier);
-  }
-
-  getRemaining(identifier: string): number {
-    const record = this.requests.get(identifier);
-    if (!record || Date.now() > record.resetTime) {
-      return this.maxRequests;
-    }
-    return Math.max(0, this.maxRequests - record.count);
-  }
-}
-
-// 创建登录端点速率限制器: 5次尝试/15分钟
+// 登录端点速率限制器: 5次尝试/15分钟
 const loginRateLimiter = new SimpleRateLimiter(5, 15);
 
 /**
@@ -91,368 +51,13 @@ const READ_ONLY_ROUTES = [
   { method: 'GET', path: '/api/groups-with-sites' },
 ] as const;
 
-function isBlockedHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, ''); // 去掉 IPv6 方括号
-  const BLOCKED_HOSTNAMES = ['localhost', '127.0.0.1', '0.0.0.0', '::1'];
-  if (BLOCKED_HOSTNAMES.includes(host)) return true;
-
-  const PRIVATE_PATTERNS = [
-    /^10\./, // 10.0.0.0/8
-    /^172\.(1[6-9]|2\d|3[01])\./, // 172.16.0.0/12
-    /^192\.168\./, // 192.168.0.0/16
-    /^169\.254\./, // 169.254.0.0/16 Link-local
-    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, // 100.64.0.0/10 CGNAT
-    /^0\./, // 0.0.0.0/8
-    /^fe80:/i, // IPv6 link-local
-    /^fc/i, // IPv6 unique local fc00::/7
-    /^::1$/i, // IPv6 loopback
-  ];
-  return PRIVATE_PATTERNS.some((pattern) => pattern.test(host));
+interface ExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+  passThroughOnException(): void;
 }
 
-/**
- * 生成唯一错误 ID
- */
-function generateErrorId(): string {
-  return crypto.randomUUID();
-}
-
-/**
- * 结构化日志
- */
-interface LogData {
-  timestamp?: string;
-  level: 'info' | 'warn' | 'error';
-  message: string;
-  errorId?: string;
-  path?: string;
-  method?: string;
-  details?: unknown;
-}
-
-function log(data: LogData): void {
-  console.log(
-    JSON.stringify({
-      ...data,
-      timestamp: data.timestamp || new Date().toISOString(),
-    })
-  );
-}
-
-/**
- * 创建错误响应
- */
-function createErrorResponse(error: unknown, request: Request, context?: string): Response {
-  const errorId = generateErrorId();
-  const url = new URL(request.url);
-
-  // 记录详细错误日志
-  log({
-    timestamp: new Date().toISOString(),
-    level: 'error',
-    message: error instanceof Error ? error.message : '未知错误',
-    errorId,
-    path: url.pathname,
-    method: request.method,
-    details:
-      error instanceof Error
-        ? {
-            name: error.name,
-            stack: error.stack,
-          }
-        : error,
-  });
-
-  // 返回用户友好的错误信息
-  return createJsonResponse(
-    {
-      success: false,
-      message: context ? `${context}失败` : '处理请求时发生错误',
-      errorId,
-    },
-    request,
-    { status: 500 }
-  );
-}
-
-// 请求体大小限制配置
-const MAX_BODY_SIZE = 1024 * 1024; // 1MB
-
-/**
- * 验证请求体大小并解析 JSON
- */
-async function validateRequestBody(request: Request): Promise<unknown> {
-  const contentLength = request.headers.get('Content-Length');
-
-  // 检查 Content-Length 头
-  if (contentLength && parseInt(contentLength, 10) > MAX_BODY_SIZE) {
-    throw new Error('请求体过大，最大允许 1MB');
-  }
-
-  // 读取并验证实际大小
-  const bodyText = await request.text();
-
-  if (bodyText.length > MAX_BODY_SIZE) {
-    throw new Error('请求体过大，最大允许 1MB');
-  }
-
-  try {
-    return JSON.parse(bodyText);
-  } catch {
-    throw new Error('无效的 JSON 格式');
-  }
-}
-
-/**
- * 深度验证导出数据
- */
-function validateExportData(data: unknown): { valid: boolean; errors: string[] } {
-  const errors: string[] = [];
-
-  if (!data || typeof data !== 'object') {
-    errors.push('数据必须是对象');
-    return { valid: false, errors };
-  }
-
-  const d = data as Record<string, unknown>;
-
-  // 验证 version
-  if (!d.version || typeof d.version !== 'string') {
-    errors.push('缺少或无效的版本信息');
-  }
-
-  // 验证 exportDate
-  if (!d.exportDate || typeof d.exportDate !== 'string') {
-    errors.push('缺少或无效的导出日期');
-  }
-
-  // 验证 groups
-  if (!Array.isArray(d.groups)) {
-    errors.push('groups 必须是数组');
-  } else {
-    d.groups.forEach((group: unknown, index: number) => {
-      if (!group || typeof group !== 'object') {
-        errors.push(`groups[${index}]: 必须是对象`);
-        return;
-      }
-      const g = group as Record<string, unknown>;
-      if (!g.name || typeof g.name !== 'string') {
-        errors.push(`groups[${index}]: name 必须是字符串`);
-      }
-      if (typeof g.order_num !== 'number') {
-        errors.push(`groups[${index}]: order_num 必须是数字`);
-      }
-    });
-  }
-
-  // 验证 sites
-  if (!Array.isArray(d.sites)) {
-    errors.push('sites 必须是数组');
-  } else {
-    d.sites.forEach((site: unknown, index: number) => {
-      if (!site || typeof site !== 'object') {
-        errors.push(`sites[${index}]: 必须是对象`);
-        return;
-      }
-      const s = site as Record<string, unknown>;
-      if (!s.name || typeof s.name !== 'string') {
-        errors.push(`sites[${index}]: name 必须是字符串`);
-      }
-      if (!s.url || typeof s.url !== 'string') {
-        errors.push(`sites[${index}]: url 必须是字符串`);
-      } else {
-        try {
-          new URL(s.url);
-        } catch {
-          errors.push(`sites[${index}]: url 格式无效`);
-        }
-      }
-      if (typeof s.group_id !== 'number') {
-        errors.push(`sites[${index}]: group_id 必须是数字`);
-      }
-      if (typeof s.order_num !== 'number') {
-        errors.push(`sites[${index}]: order_num 必须是数字`);
-      }
-    });
-  }
-
-  // 验证 configs
-  if (!d.configs || typeof d.configs !== 'object') {
-    errors.push('configs 必须是对象');
-  }
-
-  return { valid: errors.length === 0, errors };
-}
-function isAllowedCorsOrigin(origin: string, requestUrl: URL): boolean {
-  if (origin === requestUrl.origin) return true;
-  try {
-    const parsed = new URL(origin);
-    // 允许本地开发端口访问本地 Worker
-    if (
-      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
-      (requestUrl.hostname === 'localhost' || requestUrl.hostname === '127.0.0.1')
-    ) {
-      return true;
-    }
-  } catch {
-    return false;
-  }
-  return false;
-}
-
-function getCorsHeaders(request: Request): Record<string, string> {
-  const origin = request.headers.get('Origin');
-  const requestUrl = new URL(request.url);
-
-  // 仅对同源或本地开发环境返回带凭据的 CORS 头，避免任意 Origin 反射 + Allow-Credentials 风险
-  if (origin && isAllowedCorsOrigin(origin, requestUrl)) {
-    return {
-      'Access-Control-Allow-Origin': origin,
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-      'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Max-Age': '86400',
-      Vary: 'Origin',
-    };
-  }
-
-  return {
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    'Access-Control-Max-Age': '86400',
-  };
-}
-
-/**
- * 统一从 Cookie 或 Authorization Bearer 头提取认证 token
- */
-function extractAuthToken(request: Request, allowBearer: boolean = true): string | null {
-  const cookieHeader = request.headers.get('Cookie');
-  if (cookieHeader) {
-    for (const part of cookieHeader.split(';')) {
-      const idx = part.indexOf('=');
-      if (idx <= 0) continue;
-      const key = part.slice(0, idx).trim();
-      if (key === 'auth_token') {
-        const value = part.slice(idx + 1).trim();
-        if (value) return value;
-      }
-    }
-  }
-
-  if (allowBearer) {
-    const authHeader = request.headers.get('Authorization');
-    if (authHeader) {
-      const [authType, headerToken] = authHeader.split(' ');
-      if (authType === 'Bearer' && headerToken) {
-        return headerToken;
-      }
-    }
-  }
-
-  return null;
-}
-
-/**
- * 构建 auth_token Set-Cookie 头（HTTPS 环境加 Secure，本地 HTTP 开发兼容）
- */
-function buildAuthCookie(token: string, maxAge: number, isHttps: boolean): string {
-  const attrs = [
-    `auth_token=${token}`,
-    'HttpOnly',
-    'SameSite=Strict',
-    `Max-Age=${maxAge}`,
-    'Path=/',
-  ];
-  if (isHttps) attrs.push('Secure');
-  return attrs.join('; ');
-}
-
-/**
- * 创建带 CORS 头的 JSON 响应
- */
-function createJsonResponse(data: unknown, request: Request, options: ResponseInit = {}): Response {
-  const corsHeaders = getCorsHeaders(request);
-  const extraHeaders = (options.headers as Record<string, string>) || {};
-  const mergedVary = [corsHeaders.Vary, extraHeaders.Vary].filter(Boolean).join(', ');
-
-  return Response.json(data, {
-    ...options,
-    headers: {
-      ...corsHeaders,
-      ...extraHeaders,
-      ...(mergedVary ? { Vary: mergedVary } : {}),
-    },
-  });
-}
-
-/**
- * 只读接口的缓存头（性能优化）：
- * - 未认证的访客请求：浏览器每次回源验证（max-age=0），允许 Cloudflare 边缘缓存 30s，
- *   并声明 Vary: Cookie, Authorization 防止与已认证响应串缓存。
- * - 已认证请求：明确禁止共享/浏览器缓存私有数据。
- */
-function readCacheHeaders(isAuthenticated: boolean): Record<string, string> {
-  return isAuthenticated
-    ? { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authorization' }
-    : { 'Cache-Control': 'public, max-age=0, s-maxage=30', Vary: 'Cookie, Authorization' };
-}
-
-/**
- * 安全回源拉取图标：手动跟踪最多 3 次重定向并在每一跳校验 SSRF
- */
-async function fetchIconSafely(initialUrl: string, signal: AbortSignal): Promise<Response> {
-  const MAX_REDIRECTS = 3;
-  let currentUrl = initialUrl;
-
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const parsed = new URL(currentUrl);
-    if (!['http:', 'https:'].includes(parsed.protocol) || isBlockedHost(parsed.hostname)) {
-      throw new Error('BLOCKED_HOST');
-    }
-
-    const res = await fetch(currentUrl, {
-      method: 'GET',
-      signal,
-      redirect: 'manual',
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; Navihive/1.0; +https://navihive.dev)',
-        Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-      },
-    });
-
-    if (res.status >= 300 && res.status < 400) {
-      const location = res.headers.get('Location');
-      if (!location || hop === MAX_REDIRECTS) {
-        throw new Error('TOO_MANY_REDIRECTS');
-      }
-      currentUrl = new URL(location, currentUrl).toString();
-      continue;
-    }
-
-    return res;
-  }
-
-  throw new Error('TOO_MANY_REDIRECTS');
-}
-
-/**
- * 创建带 CORS 头的普通响应
- */
-function createResponse(
-  body: string | null,
-  request: Request,
-  options: ResponseInit = {}
-): Response {
-  const corsHeaders = getCorsHeaders(request);
-
-  return new Response(body, {
-    ...options,
-    headers: {
-      ...corsHeaders,
-      ...(options.headers as Record<string, string>),
-    },
-  });
+interface ExportedHandler {
+  fetch(request: Request, env: Env, ctx?: ExecutionContext): Response | Promise<Response>;
 }
 
 export default {
@@ -460,1274 +65,794 @@ export default {
     const url = new URL(request.url);
     const isHttps = url.protocol === 'https:';
 
-    // 处理 CORS 预检请求
     if (request.method === 'OPTIONS') {
-      return new Response(null, {
-        status: 204,
-        headers: getCorsHeaders(request),
-      });
+      return new Response(null, { status: 204, headers: getCorsHeaders(request) });
     }
 
-    // API路由处理
-    if (url.pathname.startsWith('/api/')) {
-      const path = url.pathname.replace('/api/', '');
-      const method = request.method;
+    if (!url.pathname.startsWith('/api/')) {
+      return createResponse('Not Found', request, { status: 404 });
+    }
 
-      try {
-        // ========== 无数据库前置路由（零 D1 查询） ==========
+    const path = url.pathname.replace('/api/', '');
+    const method = request.method;
 
-        // 已退役的接口直接返回 404
-        if (path === 'ai' || path.startsWith('ai/')) {
-          return createResponse('API路径不存在', request, { status: 404 });
-        }
+    try {
+      // ========== 无数据库前置路由（零 D1 查询） ==========
 
-        // 图标代理路由 - 优先走 CF 边缘缓存，完全不触碰 D1
-        if (path === 'icon' && method === 'GET') {
-          const target = url.searchParams.get('url');
-          if (!target) {
-            return createResponse('缺少 url 参数', request, { status: 400 });
-          }
+      if (path === 'ai' || path.startsWith('ai/')) {
+        return createResponse('API路径不存在', request, { status: 404 });
+      }
 
-          let parsedTarget: URL;
+      // 图标代理路由：优先命中 CF 边缘缓存，含 10 分钟坏图标负缓存与 SVG 沙箱防 XSS
+      if (path === 'icon' && method === 'GET') {
+        return handleIconProxy(request, url, ctx);
+      }
+
+      // 登出路由
+      if (path === 'logout' && method === 'POST') {
+        return createJsonResponse({ success: true, message: '登出成功' }, request, {
+          headers: { 'Set-Cookie': buildAuthCookie('', 0, isHttps) },
+        });
+      }
+
+      const api = new NavigationAPI(env);
+
+      // Fail-Closed：启用认证但未配置 AUTH_SECRET 时拒绝访问
+      if (api.isAuthMisconfigured()) {
+        return createJsonResponse(
+          {
+            success: false,
+            message: '服务端认证配置不完整（缺少 AUTH_SECRET），请先完成密钥配置',
+          },
+          request,
+          { status: 503 }
+        );
+      }
+
+      // 认证启用状态检查
+      if (path === 'auth/enabled' && method === 'GET') {
+        const authEnabled = api.isAuthEnabled();
+        const guestAvailable = authEnabled && env.AUTH_REQUIRED_FOR_READ !== 'true';
+        return createJsonResponse({ enabled: authEnabled, guestAvailable }, request);
+      }
+
+      // 认证状态检查
+      if (path === 'auth/status' && method === 'GET') {
+        const token = extractAuthToken(request, false);
+        if (token && api.isAuthEnabled()) {
           try {
-            parsedTarget = new URL(target);
+            const result = await api.verifyToken(token);
+            return createJsonResponse({ authenticated: result.valid }, request);
           } catch {
-            return createResponse('无效的图标 URL', request, { status: 400 });
+            return createJsonResponse({ authenticated: false }, request);
           }
+        }
+        return createJsonResponse({ authenticated: false }, request);
+      }
 
-          if (!['http:', 'https:'].includes(parsedTarget.protocol)) {
-            return createResponse('不支持的协议', request, { status: 400 });
-          }
+      // 登录路由
+      if (path === 'login' && method === 'POST') {
+        return handleLogin(request, api, isHttps);
+      }
 
-          if (isBlockedHost(parsedTarget.hostname)) {
-            return createResponse('禁止访问的地址', request, { status: 403 });
-          }
+      // 首屏聚合初始化端点：单次 RTT 返回鉴权状态 + 分组站点 + 配置
+      if (path === 'bootstrap' && method === 'GET') {
+        return handleBootstrap(request, env, api, url, method);
+      }
 
-          const cache = (caches as unknown as { default: Cache }).default;
-          const cacheKey = new Request(
-            `https://${url.host}/api/icon?url=${encodeURIComponent(target)}`,
-            { method: 'GET' }
-          );
+      // 显式数据库初始化
+      if (path === 'init' && method === 'GET') {
+        const initResult = await api.initDB(true);
+        const msg = initResult.alreadyInitialized
+          ? '数据库已经初始化过，无需重复初始化'
+          : '数据库初始化成功';
+        return createResponse(msg, request, { status: 200 });
+      }
 
-          const cached = await cache.match(cacheKey);
-          if (cached) {
-            return cached;
-          }
+      // 同 Isolate 内仅执行一次的幂等初始化
+      try {
+        await api.initDB();
+      } catch (initError) {
+        log({
+          level: 'warn',
+          message: '数据库自动初始化失败',
+          path: url.pathname,
+          method,
+          details: initError instanceof Error ? initError.message : initError,
+        });
+      }
 
-          const cacheNegative = (message: string, status: number): Response => {
-            const negRes = new Response(message, {
-              status,
-              headers: {
-                'Content-Type': 'text/plain; charset=utf-8',
-                // 对失效/超时图标做 10 分钟边缘负缓存，防止每个访客都等待 5s 回源超时
-                'Cache-Control': 'public, max-age=600, s-maxage=600',
-                'Access-Control-Allow-Origin': '*',
-              },
-            });
-            const putNeg = cache.put(cacheKey, negRes.clone());
-            if (ctx) ctx.waitUntil(putNeg);
-            return negRes;
-          };
+      // ========== 条件认证中间件 ==========
+      let isAuthenticated = !api.isAuthEnabled();
 
+      if (api.isAuthEnabled()) {
+        const requestPath = `/api/${path}`;
+        const isReadOnlyRoute = READ_ONLY_ROUTES.some(
+          (route) => route.method === method && route.path === requestPath
+        );
+        const shouldRequireAuth = !isReadOnlyRoute || env.AUTH_REQUIRED_FOR_READ === 'true';
+        const token = extractAuthToken(request, true);
+
+        if (token) {
           try {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 5000);
-            const upstream = await fetchIconSafely(target, controller.signal);
-            clearTimeout(timeoutId);
-
-            if (!upstream.ok) {
-              return cacheNegative('图标获取失败', 404);
-            }
-
-            const contentType = (
-              (upstream.headers.get('Content-Type') || '').split(';')[0] ?? ''
-            ).trim();
-            if (!contentType.startsWith('image/')) {
-              return cacheNegative('非图片内容', 415);
-            }
-
-            const contentLen = upstream.headers.get('Content-Length');
-            if (contentLen && parseInt(contentLen, 10) > 512 * 1024) {
-              return cacheNegative('图标过大', 413);
-            }
-
-            const body = await upstream.arrayBuffer();
-            if (body.byteLength > 512 * 1024) {
-              return cacheNegative('图标过大', 413);
-            }
-
-            const response = new Response(body, {
-              status: 200,
-              headers: {
-                'Content-Type': contentType || 'image/png',
-                'Cache-Control':
-                  'public, max-age=86400, s-maxage=604800, stale-while-revalidate=604800',
-                'Access-Control-Allow-Origin': '*',
-                // 防止外部 SVG 图标在同源打开时执行内嵌脚本（同源 XSS 防护）
-                'Content-Security-Policy':
-                  "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
-                'X-Content-Type-Options': 'nosniff',
-              },
-            });
-
-            const putPromise = cache.put(cacheKey, response.clone());
-            if (ctx) {
-              ctx.waitUntil(putPromise);
-            } else {
-              await putPromise;
-            }
-
-            return response;
-          } catch (iconError) {
-            if (iconError instanceof Error && iconError.message === 'BLOCKED_HOST') {
-              return createResponse('禁止访问的地址', request, { status: 403 });
-            }
-            return cacheNegative('图标获取失败', 404);
-          }
-        }
-
-        // 登出路由（无 DB 依赖）
-        if (path === 'logout' && method === 'POST') {
-          return createJsonResponse({ success: true, message: '登出成功' }, request, {
-            headers: {
-              'Set-Cookie': buildAuthCookie('', 0, isHttps),
-            },
-          });
-        }
-
-        const api = new NavigationAPI(env);
-
-        // Fail-Closed：如果启用了认证但缺少 AUTH_SECRET，明确拒绝访问而非放开写权限
-        if (api.isAuthMisconfigured()) {
-          return createJsonResponse(
-            {
-              success: false,
-              message: '服务端认证配置不完整（缺少 AUTH_SECRET），请先完成密钥配置',
-            },
-            request,
-            { status: 503 }
-          );
-        }
-
-        // 认证启用状态检查端点（无 DB 依赖）
-        if (path === 'auth/enabled' && method === 'GET') {
-          const authEnabled = api.isAuthEnabled();
-          const guestAvailable = authEnabled && env.AUTH_REQUIRED_FOR_READ !== 'true';
-          return createJsonResponse({ enabled: authEnabled, guestAvailable }, request);
-        }
-
-        // 认证状态检查端点（无 DB 依赖）
-        if (path === 'auth/status' && method === 'GET') {
-          const token = extractAuthToken(request, false);
-          if (token && api.isAuthEnabled()) {
-            try {
-              const result = await api.verifyToken(token);
-              return createJsonResponse({ authenticated: result.valid }, request);
-            } catch {
-              return createJsonResponse({ authenticated: false }, request);
-            }
-          }
-          return createJsonResponse({ authenticated: false }, request);
-        }
-
-        // 登录路由（无 DB 依赖）
-        if (path === 'login' && method === 'POST') {
-          try {
-            const clientIP =
-              request.headers.get('CF-Connecting-IP') ||
-              request.headers.get('X-Forwarded-For') ||
-              'unknown';
-
-            if (!loginRateLimiter.check(clientIP)) {
-              const remaining = loginRateLimiter.getRemaining(clientIP);
-              log({
-                level: 'warn',
-                message: '登录速率限制触发',
-                path: '/api/login',
-                method: 'POST',
-                details: { clientIP, remaining },
-              });
-
-              return createJsonResponse(
-                {
-                  success: false,
-                  message: '登录尝试次数过多，请稍后再试 (15分钟内最多5次)',
-                },
-                request,
-                { status: 429 }
-              );
-            }
-
-            const loginData = (await validateRequestBody(request)) as LoginInput;
-
-            const validation = validateLogin(loginData);
-            if (!validation.valid) {
-              return createJsonResponse(
-                {
-                  success: false,
-                  message: `验证失败: ${validation.errors?.join(', ')}`,
-                },
-                request,
-                { status: 400 }
-              );
-            }
-
-            const result = await api.login(loginData as LoginRequest);
-
-            if (result.success && result.token) {
-              loginRateLimiter.reset(clientIP);
-              // 与 JWT exp（24h / 30d）严格一致
-              const maxAge = loginData.rememberMe ? 30 * 24 * 60 * 60 : 24 * 60 * 60;
-
-              return createJsonResponse({ success: true, message: result.message }, request, {
-                headers: {
-                  'Set-Cookie': buildAuthCookie(result.token, maxAge, isHttps),
-                },
-              });
-            }
-
-            return createJsonResponse(result, request);
+            const verifyResult = await api.verifyToken(token);
+            if (verifyResult.valid) isAuthenticated = true;
           } catch (error) {
-            return createJsonResponse(
-              {
-                success: false,
-                message: error instanceof Error ? error.message : '请求无效',
-              },
-              request,
-              { status: 400 }
-            );
-          }
-        }
-
-        // 首屏聚合初始化端点：单次 RTT 返回鉴权状态 + 公开/管理员分组站点 + 配置
-        if (path === 'bootstrap' && method === 'GET') {
-          const authEnabled = api.isAuthEnabled();
-          const guestAvailable = authEnabled && env.AUTH_REQUIRED_FOR_READ !== 'true';
-          let authenticated = false;
-
-          if (authEnabled) {
-            const token = extractAuthToken(request, true);
-            if (token) {
-              try {
-                const verifyResult = await api.verifyToken(token);
-                authenticated = verifyResult.valid;
-              } catch {
-                authenticated = false;
-              }
-            }
-          }
-
-          const canReadData = !authEnabled || authenticated || guestAvailable;
-          if (!canReadData) {
-            return createJsonResponse(
-              {
-                auth: { enabled: authEnabled, guestAvailable, authenticated },
-                groups: null,
-                configs: null,
-              },
-              request,
-              { headers: { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authorization' } }
-            );
-          }
-
-          try {
-            await api.initDB();
-          } catch (initError) {
             log({
               level: 'warn',
-              message: '数据库自动初始化失败',
-              path: url.pathname,
-              method,
-              details: initError instanceof Error ? initError.message : initError,
+              message: `Token 验证失败: ${method} ${requestPath}`,
+              details: error,
             });
           }
+        }
 
-          const isAdminView = !authEnabled || authenticated;
-          const [groups, configs] = await Promise.all([
-            api.getGroupsWithSites(!isAdminView),
-            api.getConfigs(!isAdminView),
-          ]);
+        if (shouldRequireAuth && !isAuthenticated) {
+          return createResponse('请先登录', request, {
+            status: 401,
+            headers: { 'WWW-Authenticate': 'Bearer' },
+          });
+        }
+      }
 
+      // ========== 业务路由分发 ==========
+
+      // 1. 网页元信息自动抓取（已认证，支持 1 天边缘缓存）
+      if (path === 'meta' && method === 'GET') {
+        return handleFetchMeta(request, url, ctx);
+      }
+
+      // 2. 分组与站点聚合查询
+      if (path === 'groups-with-sites' && method === 'GET') {
+        const groupsWithSites = await api.getGroupsWithSites(!isAuthenticated);
+        return createJsonResponse(groupsWithSites, request, {
+          headers: readCacheHeaders(isAuthenticated),
+        });
+      }
+
+      // 3. 分组 CRUD
+      if (path === 'groups' && method === 'GET') {
+        let query = 'SELECT * FROM groups';
+        if (!isAuthenticated) query += ' WHERE is_public IS NOT 0';
+        query += ' ORDER BY order_num ASC';
+        const result = await env.DB.prepare(query).all();
+        return createJsonResponse(result.results || [], request, {
+          headers: readCacheHeaders(isAuthenticated),
+        });
+      }
+
+      if (path === 'groups' && method === 'POST') {
+        const data = (await validateRequestBody(request)) as GroupInput;
+        const validation = validateGroup(data);
+        if (!validation.valid) {
           return createJsonResponse(
-            {
-              auth: { enabled: authEnabled, guestAvailable, authenticated },
-              groups,
-              configs,
-            },
+            { success: false, message: `验证失败: ${validation.errors?.join(', ')}` },
             request,
-            { headers: readCacheHeaders(isAdminView) }
+            { status: 400 }
           );
         }
+        return createJsonResponse(
+          await api.createGroup(validation.sanitizedData as Group),
+          request
+        );
+      }
 
-        // 初始化数据库接口（显式触发时强制校验）
-        if (path === 'init' && method === 'GET') {
-          const initResult = await api.initDB(true);
-          if (initResult.alreadyInitialized) {
-            return createResponse('数据库已经初始化过，无需重复初始化', request, { status: 200 });
-          }
-          return createResponse('数据库初始化成功', request, { status: 200 });
+      if (path.startsWith('groups/')) {
+        const id = parsePositiveIntId(path.split('/')[1]);
+        if (!id) return createJsonResponse({ error: '无效的ID' }, request, { status: 400 });
+
+        if (method === 'GET') {
+          return createJsonResponse(await api.getGroup(id), request);
         }
-
-        // 自动初始化数据库（同 Isolate 内仅执行一次，已初始化后续请求零 D1 开销）
-        try {
-          await api.initDB();
-        } catch (initError) {
-          log({
-            level: 'warn',
-            message: '数据库自动初始化失败',
-            path: url.pathname,
-            method,
-            details: initError instanceof Error ? initError.message : initError,
-          });
-        }
-
-        // 验证中间件 - 条件认证
-        let isAuthenticated = !api.isAuthEnabled(); // 未启用认证时视为管理员态
-
-        if (api.isAuthEnabled()) {
-          const requestPath = `/api/${path}`;
-
-          const isReadOnlyRoute = READ_ONLY_ROUTES.some(
-            (route) => route.method === method && route.path === requestPath
-          );
-
-          const shouldRequireAuth = !isReadOnlyRoute || env.AUTH_REQUIRED_FOR_READ === 'true';
-          const token = extractAuthToken(request, true);
-
-          if (token) {
-            try {
-              const verifyResult = await api.verifyToken(token);
-              if (verifyResult.valid) {
-                isAuthenticated = true;
-              }
-            } catch (error) {
-              log({
-                timestamp: new Date().toISOString(),
-                level: 'warn',
-                message: `Token 验证失败: ${method} ${requestPath}`,
-                details: error,
-              });
-            }
-          }
-
-          if (shouldRequireAuth && !isAuthenticated) {
-            return createResponse('请先登录', request, {
-              status: 401,
-              headers: {
-                'WWW-Authenticate': 'Bearer',
-              },
-            });
-          }
-        }
-
-        // 路由匹配
-        // GET /api/groups-with-sites 获取所有分组及其站点 (SQL 层直接下推公开过滤)
-        if (path === 'groups-with-sites' && method === 'GET') {
-          const groupsWithSites = await api.getGroupsWithSites(!isAuthenticated);
-          return createJsonResponse(groupsWithSites, request, {
-            headers: readCacheHeaders(isAuthenticated),
-          });
-        }
-        // GET /api/groups 获取所有分组
-        else if (path === 'groups' && method === 'GET') {
-          // 根据认证状态过滤查询
-          let query = 'SELECT * FROM groups';
-          const params: number[] = [];
-
-          if (!isAuthenticated) {
-            // 未认证用户只能看到公开分组（NULL 视为公开）
-            query += ' WHERE is_public IS NOT 0';
-          }
-
-          query += ' ORDER BY order_num ASC';
-
-          const result = await env.DB.prepare(query)
-            .bind(...params)
-            .all();
-          return createJsonResponse(result.results || [], request, {
-            headers: readCacheHeaders(isAuthenticated),
-          });
-        } else if (path.startsWith('groups/') && method === 'GET') {
-          const idStr = path.split('/')[1];
-          if (!idStr) {
-            return createJsonResponse({ error: '无效的ID' }, request, { status: 400 });
-          }
-          const id = parseInt(idStr);
-          if (isNaN(id)) {
-            return createJsonResponse({ error: '无效的ID' }, request, { status: 400 });
-          }
-          const group = await api.getGroup(id);
-          return createJsonResponse(group, request);
-        } else if (path === 'groups' && method === 'POST') {
-          const data = (await validateRequestBody(request)) as GroupInput;
-
-          // 验证分组数据
-          const validation = validateGroup(data);
-          if (!validation.valid) {
-            return createJsonResponse(
-              {
-                success: false,
-                message: `验证失败: ${validation.errors?.join(', ')}`,
-              },
-              request,
-              { status: 400 }
-            );
-          }
-
-          const result = await api.createGroup(validation.sanitizedData as Group);
-          return createJsonResponse(result, request);
-        } else if (path.startsWith('groups/') && method === 'PUT') {
-          const idStr = path.split('/')[1];
-          if (!idStr) {
-            return createJsonResponse({ error: '无效的ID' }, request, { status: 400 });
-          }
-          const id = parseInt(idStr);
-          if (isNaN(id)) {
-            return createJsonResponse({ error: '无效的ID' }, request, { status: 400 });
-          }
-
+        if (method === 'PUT') {
           const data = (await validateRequestBody(request)) as Partial<Group>;
-          // 对修改的字段进行验证
           if (
             data.name !== undefined &&
             (typeof data.name !== 'string' || data.name.trim() === '')
           ) {
             return createJsonResponse(
-              {
-                success: false,
-                message: '分组名称不能为空且必须是字符串',
-              },
+              { success: false, message: '分组名称不能为空且必须是字符串' },
               request,
               { status: 400 }
             );
           }
-
           if (data.order_num !== undefined && typeof data.order_num !== 'number') {
-            return createJsonResponse(
-              {
-                success: false,
-                message: '排序号必须是数字',
-              },
-              request,
-              { status: 400 }
-            );
+            return createJsonResponse({ success: false, message: '排序号必须是数字' }, request, {
+              status: 400,
+            });
           }
-
           if (
             data.is_public !== undefined &&
             (typeof data.is_public !== 'number' || (data.is_public !== 0 && data.is_public !== 1))
           ) {
             return createJsonResponse(
-              {
-                success: false,
-                message: 'is_public 必须是 0 (私密) 或 1 (公开)',
-              },
+              { success: false, message: 'is_public 必须是 0 (私密) 或 1 (公开)' },
               request,
               { status: 400 }
             );
           }
-
-          const result = await api.updateGroup(id, data);
-          return createJsonResponse(result, request);
-        } else if (path.startsWith('groups/') && method === 'DELETE') {
-          const idStr = path.split('/')[1];
-          if (!idStr) {
-            return createJsonResponse({ error: '无效的ID' }, request, { status: 400 });
-          }
-          const id = parseInt(idStr);
-          if (isNaN(id)) {
-            return createJsonResponse({ error: '无效的ID' }, request, { status: 400 });
-          }
-
-          const result = await api.deleteGroup(id);
-          return createJsonResponse({ success: result }, request);
+          return createJsonResponse(await api.updateGroup(id, data), request);
         }
-        // ========== 站点相关API（特异性路由必须放在通用路由之前） ==========
-
-        // 1. 批量移动站点到其他分组 (PUT sites/batch-move)
-        else if (path === 'sites/batch-move' && method === 'PUT') {
-          const data = (await validateRequestBody(request)) as {
-            site_ids: number[];
-            target_group_id: number;
-          };
-
-          if (!data.site_ids || !Array.isArray(data.site_ids) || data.site_ids.length === 0) {
-            return createJsonResponse(
-              { success: false, message: '请提供要移动的站点ID列表' },
-              request,
-              { status: 400 }
-            );
-          }
-
-          if (!data.target_group_id) {
-            return createJsonResponse({ success: false, message: '请提供目标分组ID' }, request, {
-              status: 400,
-            });
-          }
-
-          // 批量更新站点分组
-          const results = await api.batchMoveSites(data.site_ids, data.target_group_id);
-
-          return createJsonResponse({ success: true, moved: results }, request);
+        if (method === 'DELETE') {
+          return createJsonResponse({ success: await api.deleteGroup(id) }, request);
         }
+      }
 
-        // 2. 移动单个站点到其他分组 - 跨组拖拽 (PUT sites/:id/move)
-        else if (path.startsWith('sites/') && path.endsWith('/move') && method === 'PUT') {
-          const parts = path.split('/');
-          const siteIdStr = parts[1];
-          if (!siteIdStr) {
-            return createJsonResponse({ error: '无效的站点ID' }, request, { status: 400 });
-          }
-          const siteId = parseInt(siteIdStr);
-          if (isNaN(siteId)) {
-            return createJsonResponse({ error: '无效的站点ID' }, request, { status: 400 });
-          }
-
-          const data = (await validateRequestBody(request)) as { target_group_id: number };
-          if (!data.target_group_id) {
-            return createJsonResponse({ success: false, message: '请提供目标分组ID' }, request, {
-              status: 400,
-            });
-          }
-
-          const result = await api.updateSite(siteId, { group_id: data.target_group_id });
-          return createJsonResponse({ success: !!result, site: result }, request);
+      // 4. 站点特异性路由与 CRUD
+      if (path === 'sites/batch-move' && method === 'PUT') {
+        const data = (await validateRequestBody(request)) as {
+          site_ids: number[];
+          target_group_id: number;
+        };
+        if (!Array.isArray(data.site_ids) || data.site_ids.length === 0) {
+          return createJsonResponse(
+            { success: false, message: '请提供要移动的站点ID列表' },
+            request,
+            { status: 400 }
+          );
         }
-
-        // 3. 获取所有站点 (GET sites)
-        else if (path === 'sites' && method === 'GET') {
-          // 根据认证状态过滤查询
-          let query = `
-                        SELECT s.*
-                        FROM sites s
-                        INNER JOIN groups g ON s.group_id = g.id
-                    `;
-
-          const groupId = url.searchParams.get('groupId');
-          const conditions: string[] = [];
-          const params: (string | number)[] = [];
-
-          // 添加 groupId 过滤条件
-          if (groupId) {
-            conditions.push(`s.group_id = ?`);
-            params.push(parseInt(groupId));
-          }
-
-          // 未认证用户只能看到公开分组下的公开网站（NULL 视为公开）
-          if (!isAuthenticated) {
-            conditions.push('g.is_public IS NOT 0');
-            conditions.push('s.is_public IS NOT 0');
-          }
-
-          if (conditions.length > 0) {
-            query += ' WHERE ' + conditions.join(' AND ');
-          }
-
-          query += ' ORDER BY s.group_id ASC, s.order_num ASC';
-
-          const result = await env.DB.prepare(query)
-            .bind(...params)
-            .all();
-          return createJsonResponse(result.results || [], request, {
-            headers: readCacheHeaders(isAuthenticated),
+        if (!data.target_group_id) {
+          return createJsonResponse({ success: false, message: '请提供目标分组ID' }, request, {
+            status: 400,
           });
         }
+        const moved = await api.batchMoveSites(data.site_ids, data.target_group_id);
+        return createJsonResponse({ success: true, moved }, request);
+      }
 
-        // 4. 获取单个站点 (GET sites/:id)
-        else if (path.startsWith('sites/') && method === 'GET') {
-          const idStr = path.split('/')[1];
-          if (!idStr) {
-            return createJsonResponse({ error: '无效的ID' }, request, { status: 400 });
-          }
-          const id = parseInt(idStr);
-          if (isNaN(id)) {
-            return createJsonResponse({ error: '无效的ID' }, request, { status: 400 });
-          }
-
-          const site = await api.getSite(id);
-          return createJsonResponse(site, request);
+      if (path.startsWith('sites/') && path.endsWith('/move') && method === 'PUT') {
+        const siteId = parsePositiveIntId(path.split('/')[1]);
+        if (!siteId) return createJsonResponse({ error: '无效的站点ID' }, request, { status: 400 });
+        const data = (await validateRequestBody(request)) as { target_group_id: number };
+        if (!data.target_group_id) {
+          return createJsonResponse({ success: false, message: '请提供目标分组ID' }, request, {
+            status: 400,
+          });
         }
+        const result = await api.updateSite(siteId, { group_id: data.target_group_id });
+        return createJsonResponse({ success: !!result, site: result }, request);
+      }
 
-        // 5. 新建站点 (POST sites)
-        else if (path === 'sites' && method === 'POST') {
-          const data = (await validateRequestBody(request)) as SiteInput;
+      if (path === 'sites' && method === 'GET') {
+        let query = 'SELECT s.* FROM sites s INNER JOIN groups g ON s.group_id = g.id';
+        const groupId = url.searchParams.get('groupId');
+        const conditions: string[] = [];
+        const params: (string | number)[] = [];
 
-          // 验证站点数据
-          const validation = validateSite(data);
-          if (!validation.valid) {
-            return createJsonResponse(
-              {
-                success: false,
-                message: `验证失败: ${validation.errors?.join(', ')}`,
-              },
-              request,
-              { status: 400 }
-            );
+        if (groupId) {
+          const parsedGid = parsePositiveIntId(groupId);
+          if (parsedGid) {
+            conditions.push('s.group_id = ?');
+            params.push(parsedGid);
           }
-
-          const result = await api.createSite(validation.sanitizedData as Site);
-          return createJsonResponse(result, request);
         }
+        if (!isAuthenticated) {
+          conditions.push('g.is_public IS NOT 0');
+          conditions.push('s.is_public IS NOT 0');
+        }
+        if (conditions.length > 0) query += ' WHERE ' + conditions.join(' AND ');
+        query += ' ORDER BY s.group_id ASC, s.order_num ASC';
 
-        // 6. 更新单个站点 (PUT sites/:id)
-        else if (path.startsWith('sites/') && method === 'PUT') {
-          const idStr = path.split('/')[1];
-          if (!idStr) {
-            return createJsonResponse({ error: '无效的ID' }, request, { status: 400 });
-          }
-          const id = parseInt(idStr);
-          if (isNaN(id)) {
-            return createJsonResponse({ error: '无效的ID' }, request, { status: 400 });
-          }
+        const result = await env.DB.prepare(query)
+          .bind(...params)
+          .all();
+        return createJsonResponse(result.results || [], request, {
+          headers: readCacheHeaders(isAuthenticated),
+        });
+      }
 
+      if (path === 'sites' && method === 'POST') {
+        const data = (await validateRequestBody(request)) as SiteInput;
+        const validation = validateSite(data);
+        if (!validation.valid) {
+          return createJsonResponse(
+            { success: false, message: `验证失败: ${validation.errors?.join(', ')}` },
+            request,
+            { status: 400 }
+          );
+        }
+        return createJsonResponse(await api.createSite(validation.sanitizedData as Site), request);
+      }
+
+      if (path.startsWith('sites/')) {
+        const id = parsePositiveIntId(path.split('/')[1]);
+        if (!id) return createJsonResponse({ error: '无效的ID' }, request, { status: 400 });
+
+        if (method === 'GET') {
+          return createJsonResponse(await api.getSite(id), request);
+        }
+        if (method === 'PUT') {
           const data = (await validateRequestBody(request)) as Partial<Site>;
-
-          // 验证更新的站点数据
           if (data.url !== undefined) {
-            let url = data.url.trim();
-            // 如果没有协议,自动添加 https://
-            if (!/^https?:\/\//i.test(url)) {
-              url = 'https://' + url;
+            const normalized = normalizeExternalUrl(data.url, false);
+            if (!normalized) {
+              return createJsonResponse({ success: false, message: '无效的URL格式' }, request, {
+                status: 400,
+              });
             }
-            try {
-              new URL(url);
-              data.url = url; // 使用修正后的URL
-            } catch {
-              return createJsonResponse(
-                {
-                  success: false,
-                  message: '无效的URL格式',
-                },
-                request,
-                { status: 400 }
-              );
-            }
+            data.url = normalized;
           }
-
           if (data.icon !== undefined && data.icon !== '') {
-            let iconUrl = data.icon.trim();
-            // 如果没有协议,自动添加 https://
-            if (!/^https?:\/\//i.test(iconUrl) && !/^data:/i.test(iconUrl)) {
-              iconUrl = 'https://' + iconUrl;
+            const normalizedIcon = normalizeExternalUrl(data.icon, true);
+            if (!normalizedIcon) {
+              return createJsonResponse({ success: false, message: '无效的图标URL格式' }, request, {
+                status: 400,
+              });
             }
-            try {
-              new URL(iconUrl);
-              data.icon = iconUrl; // 使用修正后的URL
-            } catch {
-              return createJsonResponse(
-                {
-                  success: false,
-                  message: '无效的图标URL格式',
-                },
-                request,
-                { status: 400 }
-              );
-            }
+            data.icon = normalizedIcon;
           }
-
           if (
             data.is_public !== undefined &&
             (typeof data.is_public !== 'number' || (data.is_public !== 0 && data.is_public !== 1))
           ) {
             return createJsonResponse(
-              {
-                success: false,
-                message: 'is_public 必须是 0 (私密) 或 1 (公开)',
-              },
+              { success: false, message: 'is_public 必须是 0 (私密) 或 1 (公开)' },
               request,
               { status: 400 }
             );
           }
-
-          const result = await api.updateSite(id, data);
-          return createJsonResponse(result, request);
+          return createJsonResponse(await api.updateSite(id, data), request);
         }
-
-        // 7. 删除单个站点 (DELETE sites/:id)
-        else if (path.startsWith('sites/') && method === 'DELETE') {
-          const idStr = path.split('/')[1];
-          if (!idStr) {
-            return createJsonResponse({ error: '无效的ID' }, request, { status: 400 });
-          }
-          const id = parseInt(idStr);
-          if (isNaN(id)) {
-            return createJsonResponse({ error: '无效的ID' }, request, { status: 400 });
-          }
-
-          const result = await api.deleteSite(id);
-          return createJsonResponse({ success: result }, request);
+        if (method === 'DELETE') {
+          return createJsonResponse({ success: await api.deleteSite(id) }, request);
         }
-        // 批量更新排序
-        else if (path === 'group-orders' && method === 'PUT') {
-          const data = (await validateRequestBody(request)) as Array<{
-            id: number;
-            order_num: number;
-          }>;
+      }
 
-          // 验证排序数据
-          if (!Array.isArray(data)) {
-            return createJsonResponse(
-              {
-                success: false,
-                message: '排序数据必须是数组',
-              },
-              request,
-              { status: 400 }
-            );
-          }
-
-          for (const item of data) {
-            if (
-              !item.id ||
-              typeof item.id !== 'number' ||
-              item.order_num === undefined ||
-              typeof item.order_num !== 'number'
-            ) {
-              return createJsonResponse(
-                {
-                  success: false,
-                  message: '排序数据格式无效，每个项目必须包含id和order_num',
-                },
-                request,
-                { status: 400 }
-              );
-            }
-          }
-
-          const result = await api.updateGroupOrder(data);
-          return createJsonResponse({ success: result }, request);
-        } else if (path === 'site-orders' && method === 'PUT') {
-          const data = (await validateRequestBody(request)) as Array<{
-            id: number;
-            order_num: number;
-          }>;
-
-          // 验证排序数据
-          if (!Array.isArray(data)) {
-            return createJsonResponse(
-              {
-                success: false,
-                message: '排序数据必须是数组',
-              },
-              request,
-              { status: 400 }
-            );
-          }
-
-          for (const item of data) {
-            if (
-              !item.id ||
-              typeof item.id !== 'number' ||
-              item.order_num === undefined ||
-              typeof item.order_num !== 'number'
-            ) {
-              return createJsonResponse(
-                {
-                  success: false,
-                  message: '排序数据格式无效，每个项目必须包含id和order_num',
-                },
-                request,
-                { status: 400 }
-              );
-            }
-          }
-
-          const result = await api.updateSiteOrder(data);
-          return createJsonResponse({ success: result }, request);
-        }
-
-        // 配置相关API
-        else if (path === 'configs' && method === 'GET') {
-          const configs = await api.getConfigs(!isAuthenticated);
-          return createJsonResponse(configs, request, {
-            headers: readCacheHeaders(isAuthenticated),
+      // 5. 批量排序
+      if ((path === 'group-orders' || path === 'site-orders') && method === 'PUT') {
+        const data = (await validateRequestBody(request)) as Array<{
+          id: number;
+          order_num: number;
+        }>;
+        if (!Array.isArray(data)) {
+          return createJsonResponse({ success: false, message: '排序数据必须是数组' }, request, {
+            status: 400,
           });
-        } else if (path === 'configs' && method === 'PUT') {
-          const data = (await validateRequestBody(request)) as Record<string, unknown>;
-          if (!data || typeof data !== 'object' || Array.isArray(data)) {
-            return createJsonResponse({ success: false, message: '配置数据必须是对象' }, request, {
-              status: 400,
-            });
+        }
+        for (const item of data) {
+          if (
+            !item.id ||
+            typeof item.id !== 'number' ||
+            item.order_num === undefined ||
+            typeof item.order_num !== 'number'
+          ) {
+            return createJsonResponse(
+              { success: false, message: '排序数据格式无效，每个项目必须包含id和order_num' },
+              request,
+              { status: 400 }
+            );
           }
-          const entries: Array<[string, string]> = [];
-          for (const [k, v] of Object.entries(data)) {
-            if (!k || k === 'DB_INITIALIZED' || k === 'DB_SCHEMA_VERSION' || k.startsWith('ai.')) {
-              continue;
-            }
-            if (typeof v !== 'string') {
-              return createJsonResponse(
-                { success: false, message: `配置项 ${k} 的值必须是字符串` },
-                request,
-                { status: 400 }
-              );
-            }
-            entries.push([k, v]);
+        }
+        const ok =
+          path === 'group-orders'
+            ? await api.updateGroupOrder(data)
+            : await api.updateSiteOrder(data);
+        return createJsonResponse({ success: ok }, request);
+      }
+
+      // 6. 配置读写
+      if (path === 'configs' && method === 'GET') {
+        return createJsonResponse(await api.getConfigs(!isAuthenticated), request, {
+          headers: readCacheHeaders(isAuthenticated),
+        });
+      }
+
+      if (path === 'configs' && method === 'PUT') {
+        const data = (await validateRequestBody(request)) as Record<string, unknown>;
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+          return createJsonResponse({ success: false, message: '配置数据必须是对象' }, request, {
+            status: 400,
+          });
+        }
+        const entries: Array<[string, string]> = [];
+        for (const [k, v] of Object.entries(data)) {
+          if (!k || k === 'DB_INITIALIZED' || k === 'DB_SCHEMA_VERSION' || k.startsWith('ai.')) {
+            continue;
           }
-          const result = await api.batchSetConfigs(entries);
-          return createJsonResponse({ success: result }, request);
-        } else if (path.startsWith('configs/') && method === 'GET') {
-          const key = path.substring('configs/'.length);
+          if (typeof v !== 'string') {
+            return createJsonResponse(
+              { success: false, message: `配置项 ${k} 的值必须是字符串` },
+              request,
+              { status: 400 }
+            );
+          }
+          entries.push([k, v]);
+        }
+        return createJsonResponse({ success: await api.batchSetConfigs(entries) }, request);
+      }
+
+      if (path.startsWith('configs/')) {
+        const key = path.substring('configs/'.length);
+        if (method === 'GET') {
           const value = await api.getConfig(key);
           return createJsonResponse({ key, value }, request, {
             headers: readCacheHeaders(isAuthenticated),
           });
-        } else if (path.startsWith('configs/') && method === 'PUT') {
-          const key = path.substring('configs/'.length);
+        }
+        if (method === 'PUT') {
           const data = (await validateRequestBody(request)) as ConfigInput;
-
-          // 验证配置数据
           const validation = validateConfig(data);
           if (!validation.valid) {
             return createJsonResponse(
-              {
-                success: false,
-                message: `验证失败: ${validation.errors?.join(', ')}`,
-              },
+              { success: false, message: `验证失败: ${validation.errors?.join(', ')}` },
               request,
               { status: 400 }
             );
           }
-
-          // 确保value存在
-          if (data.value === undefined) {
-            return createJsonResponse(
-              {
-                success: false,
-                message: '配置值必须提供，可以为空字符串',
-              },
-              request,
-              { status: 400 }
-            );
-          }
-
-          const result = await api.setConfig(key, data.value);
-          return createJsonResponse({ success: result }, request);
-        } else if (path.startsWith('configs/') && method === 'DELETE') {
-          const key = path.substring('configs/'.length);
-          const result = await api.deleteConfig(key);
-          return createJsonResponse({ success: result }, request);
+          return createJsonResponse(
+            { success: await api.setConfig(key, data.value as string) },
+            request
+          );
         }
-
-        // 数据导出路由
-        else if (path === 'export' && method === 'GET') {
-          const data = await api.exportData();
-          return createJsonResponse(data, request, {
-            headers: {
-              'Content-Disposition': 'attachment; filename=navhive-data.json',
-              'Content-Type': 'application/json',
-            },
-          });
+        if (method === 'DELETE') {
+          return createJsonResponse({ success: await api.deleteConfig(key) }, request);
         }
-
-        // 数据导入路由
-        else if (path === 'import' && method === 'POST') {
-          const data = await validateRequestBody(request);
-
-          // 深度验证导入数据
-          const validation = validateExportData(data);
-          if (!validation.valid) {
-            return createJsonResponse(
-              {
-                success: false,
-                message: '导入数据验证失败',
-                errors: validation.errors,
-              },
-              request,
-              { status: 400 }
-            );
-          }
-
-          const result = await api.importData(data as ExportData);
-          return createJsonResponse(result, request);
-        }
-
-        // 链接检测 API - 批量检测站点链接可用性
-        else if (path === 'check-links' && method === 'POST') {
-          const data = (await validateRequestBody(request)) as { urls: string[] };
-
-          if (!data.urls || !Array.isArray(data.urls) || data.urls.length === 0) {
-            return createJsonResponse(
-              { success: false, message: '请提供要检测的URL列表' },
-              request,
-              { status: 400 }
-            );
-          }
-
-          // 限制每次检测数量，防止超出免费额度
-          const MAX_CHECK = 20;
-          const urlsToCheck = data.urls.slice(0, MAX_CHECK);
-
-          // 并发检测，但限制并发数避免超限
-          const results = await checkLinksConcurrent(urlsToCheck, 5);
-
-          return createJsonResponse({ success: true, results }, request);
-        }
-
-        // 书签脚本添加站点 API - 支持跨域
-        else if (path === 'bookmarklet/add' && method === 'POST') {
-          const data = (await validateRequestBody(request)) as {
-            name: string;
-            url: string;
-            icon?: string;
-            description?: string;
-            group_id?: number;
-          };
-
-          if (!data.name || !data.url) {
-            return createJsonResponse(
-              { success: false, message: '站点名称和URL不能为空' },
-              request,
-              { status: 400 }
-            );
-          }
-
-          // 验证URL
-          let url = data.url.trim();
-          if (!/^https?:\/\//i.test(url)) {
-            url = 'https://' + url;
-          }
-          try {
-            new URL(url);
-          } catch {
-            return createJsonResponse({ success: false, message: '无效的URL格式' }, request, {
-              status: 400,
-            });
-          }
-
-          // 如果没有指定分组，使用第一个分组或创建默认分组
-          let groupId = data.group_id;
-          if (!groupId) {
-            const groups = await api.getGroups();
-            const firstGroup = groups.length > 0 ? groups[0] : null;
-            if (firstGroup && firstGroup.id) {
-              groupId = firstGroup.id;
-            } else {
-              // 创建默认分组
-              const defaultGroup = await api.createGroup({
-                name: '书签导入',
-                order_num: 0,
-                is_public: 1,
-              });
-              groupId = defaultGroup.id!;
-            }
-          }
-
-          // 自动获取图标
-          let icon = data.icon || '';
-          if (!icon) {
-            // URL 已在上方校验（见 bookmarklet/add 路由），此处直接安全解析域名
-            const domain = new URL(url).hostname;
-            icon = `https://www.faviconextractor.com/favicon/${domain}?larger=true`;
-          }
-
-          const site = await api.createSite({
-            group_id: groupId!,
-            name: data.name,
-            url: url,
-            icon: icon,
-            description: data.description || '',
-            notes: '',
-            order_num: 0,
-            is_public: 1,
-          });
-
-          return createJsonResponse({ success: true, site }, request);
-        }
-
-        // 默认返回404
-        return createResponse('API路径不存在', request, { status: 404 });
-      } catch (error) {
-        return createErrorResponse(error, request, 'API 请求');
       }
-    }
 
-    // 非API路由默认返回404
-    return createResponse('Not Found', request, { status: 404 });
+      // 7. 导入导出
+      if (path === 'export' && method === 'GET') {
+        const data = await api.exportData();
+        return createJsonResponse(data, request, {
+          headers: {
+            'Content-Disposition': 'attachment; filename=navhive-data.json',
+            'Content-Type': 'application/json',
+          },
+        });
+      }
+
+      if (path === 'import' && method === 'POST') {
+        const data = await validateRequestBody(request);
+        const validation = validateExportData(data);
+        if (!validation.valid) {
+          return createJsonResponse(
+            { success: false, message: '导入数据验证失败', errors: validation.errors },
+            request,
+            { status: 400 }
+          );
+        }
+        return createJsonResponse(await api.importData(data as ExportData), request);
+      }
+
+      // 8. 批量链接检测
+      if (path === 'check-links' && method === 'POST') {
+        const data = (await validateRequestBody(request)) as { urls: string[] };
+        if (!Array.isArray(data.urls) || data.urls.length === 0) {
+          return createJsonResponse({ success: false, message: '请提供要检测的URL列表' }, request, {
+            status: 400,
+          });
+        }
+        const results = await checkLinksConcurrent(data.urls.slice(0, 20), 5);
+        return createJsonResponse({ success: true, results }, request);
+      }
+
+      // 9. 书签脚本快速添加
+      if (path === 'bookmarklet/add' && method === 'POST') {
+        const data = (await validateRequestBody(request)) as {
+          name: string;
+          url: string;
+          icon?: string;
+          description?: string;
+          group_id?: number;
+        };
+        if (!data.name || !data.url) {
+          return createJsonResponse({ success: false, message: '站点名称和URL不能为空' }, request, {
+            status: 400,
+          });
+        }
+        const normalizedUrl = normalizeExternalUrl(data.url, false);
+        if (!normalizedUrl) {
+          return createJsonResponse({ success: false, message: '无效的URL格式' }, request, {
+            status: 400,
+          });
+        }
+
+        let groupId = data.group_id;
+        if (!groupId) {
+          const groups = await api.getGroups();
+          const firstGroup = groups[0];
+          if (firstGroup?.id) {
+            groupId = firstGroup.id;
+          } else {
+            const defaultGroup = await api.createGroup({
+              name: '书签导入',
+              order_num: 0,
+              is_public: 1,
+            });
+            groupId = defaultGroup.id!;
+          }
+        }
+
+        const domain = new URL(normalizedUrl).hostname;
+        const icon = data.icon || `https://www.faviconextractor.com/favicon/${domain}?larger=true`;
+
+        const site = await api.createSite({
+          group_id: groupId,
+          name: data.name,
+          url: normalizedUrl,
+          icon,
+          description: data.description || '',
+          notes: '',
+          order_num: 0,
+          is_public: 1,
+        });
+        return createJsonResponse({ success: true, site }, request);
+      }
+
+      return createResponse('API路径不存在', request, { status: 404 });
+    } catch (error) {
+      return createErrorResponse(error, request, 'API 请求');
+    }
   },
 } satisfies ExportedHandler;
 
-// 验证用接口
-interface LoginInput {
-  username?: string;
-  password?: string;
-  rememberMe?: boolean;
-}
+async function handleIconProxy(
+  request: Request,
+  url: URL,
+  ctx?: ExecutionContext
+): Promise<Response> {
+  const target = url.searchParams.get('url');
+  if (!target) return createResponse('缺少 url 参数', request, { status: 400 });
 
-interface GroupInput {
-  name?: string;
-  order_num?: number;
-  is_public?: number;
-}
-
-interface SiteInput {
-  group_id?: number;
-  name?: string;
-  url?: string;
-  icon?: string;
-  description?: string;
-  notes?: string;
-  order_num?: number;
-  is_public?: number;
-}
-
-interface ConfigInput {
-  value?: string;
-}
-
-function validateLogin(data: LoginInput): { valid: boolean; errors?: string[] } {
-  const errors: string[] = [];
-
-  if (!data.username || typeof data.username !== 'string') {
-    errors.push('用户名不能为空且必须是字符串');
+  let parsedTarget: URL;
+  try {
+    parsedTarget = new URL(target);
+  } catch {
+    return createResponse('无效的图标 URL', request, { status: 400 });
   }
 
-  if (!data.password || typeof data.password !== 'string') {
-    errors.push('密码不能为空且必须是字符串');
+  if (!['http:', 'https:'].includes(parsedTarget.protocol)) {
+    return createResponse('不支持的协议', request, { status: 400 });
+  }
+  if (isBlockedHost(parsedTarget.hostname)) {
+    return createResponse('禁止访问的地址', request, { status: 403 });
   }
 
-  if (data.rememberMe !== undefined && typeof data.rememberMe !== 'boolean') {
-    errors.push('记住我选项必须是布尔值');
-  }
+  const cache = (caches as unknown as { default: Cache }).default;
+  const cacheKey = new Request(`https://${url.host}/api/icon?url=${encodeURIComponent(target)}`, {
+    method: 'GET',
+  });
 
-  return { valid: errors.length === 0, errors };
-}
+  const cached = await cache.match(cacheKey);
+  if (cached) return cached;
 
-function validateGroup(data: GroupInput): {
-  valid: boolean;
-  errors?: string[];
-  sanitizedData?: Group;
-} {
-  const errors: string[] = [];
-  const sanitizedData: Partial<Group> = {};
-
-  // 验证名称
-  if (!data.name || typeof data.name !== 'string') {
-    errors.push('分组名称不能为空且必须是字符串');
-  } else {
-    sanitizedData.name = data.name.trim().slice(0, 100); // 限制长度
-  }
-
-  // 验证排序号
-  if (data.order_num === undefined || typeof data.order_num !== 'number') {
-    errors.push('排序号必须是数字');
-  } else {
-    sanitizedData.order_num = data.order_num;
-  }
-
-  // 验证 is_public (可选，默认为 1 - 公开)
-  if (data.is_public !== undefined) {
-    if (typeof data.is_public === 'number' && (data.is_public === 0 || data.is_public === 1)) {
-      sanitizedData.is_public = data.is_public;
-    } else {
-      errors.push('is_public 必须是 0 (私密) 或 1 (公开)');
-    }
-  } else {
-    sanitizedData.is_public = 1; // 默认公开
-  }
-
-  return {
-    valid: errors.length === 0,
-    errors,
-    sanitizedData: errors.length === 0 ? (sanitizedData as Group) : undefined,
+  const cacheNegative = (message: string, status: number): Response => {
+    const negRes = new Response(message, {
+      status,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'public, max-age=600, s-maxage=600',
+        'Access-Control-Allow-Origin': '*',
+      },
+    });
+    const putNeg = cache.put(cacheKey, negRes.clone());
+    if (ctx) ctx.waitUntil(putNeg);
+    return negRes;
   };
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const { response: upstream } = await fetchUrlSafely(
+      target,
+      controller.signal,
+      'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8'
+    );
+    clearTimeout(timeoutId);
+
+    if (!upstream.ok) return cacheNegative('图标获取失败', 404);
+
+    const contentType = ((upstream.headers.get('Content-Type') || '').split(';')[0] ?? '').trim();
+    if (!contentType.startsWith('image/')) return cacheNegative('非图片内容', 415);
+
+    const contentLen = upstream.headers.get('Content-Length');
+    if (contentLen && parseInt(contentLen, 10) > 512 * 1024) {
+      return cacheNegative('图标过大', 413);
+    }
+
+    const body = await upstream.arrayBuffer();
+    if (body.byteLength > 512 * 1024) return cacheNegative('图标过大', 413);
+
+    const response = new Response(body, {
+      status: 200,
+      headers: {
+        'Content-Type': contentType || 'image/png',
+        'Cache-Control': 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=604800',
+        'Access-Control-Allow-Origin': '*',
+        'Content-Security-Policy':
+          "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+
+    const putPromise = cache.put(cacheKey, response.clone());
+    if (ctx) ctx.waitUntil(putPromise);
+    else await putPromise;
+    return response;
+  } catch (iconError) {
+    if (iconError instanceof Error && iconError.message === 'BLOCKED_HOST') {
+      return createResponse('禁止访问的地址', request, { status: 403 });
+    }
+    return cacheNegative('图标获取失败', 404);
+  }
 }
 
-function validateSite(data: SiteInput): {
-  valid: boolean;
-  errors?: string[];
-  sanitizedData?: Site;
-} {
-  const errors: string[] = [];
-  const sanitizedData: Partial<Site> = {};
+async function handleLogin(
+  request: Request,
+  api: NavigationAPI,
+  isHttps: boolean
+): Promise<Response> {
+  try {
+    const clientIP =
+      request.headers.get('CF-Connecting-IP') ||
+      request.headers.get('X-Forwarded-For') ||
+      'unknown';
 
-  // 验证分组ID
-  if (!data.group_id || typeof data.group_id !== 'number') {
-    errors.push('分组ID必须是数字且不能为空');
-  } else {
-    sanitizedData.group_id = data.group_id;
-  }
-
-  // 验证名称
-  if (!data.name || typeof data.name !== 'string') {
-    errors.push('站点名称不能为空且必须是字符串');
-  } else {
-    sanitizedData.name = data.name.trim().slice(0, 100); // 限制长度
-  }
-
-  // 验证URL
-  if (!data.url || typeof data.url !== 'string') {
-    errors.push('URL不能为空且必须是字符串');
-  } else {
-    let url = data.url.trim();
-    // 如果没有协议,自动添加 https://
-    if (!/^https?:\/\//i.test(url)) {
-      url = 'https://' + url;
+    if (!loginRateLimiter.check(clientIP)) {
+      const remaining = loginRateLimiter.getRemaining(clientIP);
+      log({
+        level: 'warn',
+        message: '登录速率限制触发',
+        path: '/api/login',
+        method: 'POST',
+        details: { clientIP, remaining },
+      });
+      return createJsonResponse(
+        { success: false, message: '登录尝试次数过多，请稍后再试 (15分钟内最多5次)' },
+        request,
+        { status: 429 }
+      );
     }
-    try {
-      // 验证URL格式
-      new URL(url);
-      sanitizedData.url = url;
-    } catch {
-      errors.push('无效的URL格式');
-    }
-  }
 
-  // 验证图标URL (可选)
-  if (data.icon !== undefined) {
-    if (typeof data.icon !== 'string') {
-      errors.push('图标URL必须是字符串');
-    } else if (data.icon) {
-      let iconUrl = data.icon.trim();
-      // 如果没有协议,自动添加 https://
-      if (!/^https?:\/\//i.test(iconUrl) && !/^data:/i.test(iconUrl)) {
-        iconUrl = 'https://' + iconUrl;
-      }
+    const loginData = (await validateRequestBody(request)) as LoginInput;
+    const validation = validateLogin(loginData);
+    if (!validation.valid) {
+      return createJsonResponse(
+        { success: false, message: `验证失败: ${validation.errors?.join(', ')}` },
+        request,
+        { status: 400 }
+      );
+    }
+
+    const result = await api.login(loginData as LoginRequest);
+    if (result.success && result.token) {
+      loginRateLimiter.reset(clientIP);
+      const maxAge = loginData.rememberMe ? 30 * 24 * 60 * 60 : 24 * 60 * 60;
+      return createJsonResponse({ success: true, message: result.message }, request, {
+        headers: { 'Set-Cookie': buildAuthCookie(result.token, maxAge, isHttps) },
+      });
+    }
+    return createJsonResponse(result, request);
+  } catch (error) {
+    return createJsonResponse(
+      { success: false, message: error instanceof Error ? error.message : '请求无效' },
+      request,
+      { status: 400 }
+    );
+  }
+}
+
+async function handleBootstrap(
+  request: Request,
+  env: Env,
+  api: NavigationAPI,
+  url: URL,
+  method: string
+): Promise<Response> {
+  const authEnabled = api.isAuthEnabled();
+  const guestAvailable = authEnabled && env.AUTH_REQUIRED_FOR_READ !== 'true';
+  let authenticated = false;
+
+  if (authEnabled) {
+    const token = extractAuthToken(request, true);
+    if (token) {
       try {
-        // 验证URL格式
-        new URL(iconUrl);
-        sanitizedData.icon = iconUrl;
+        const verifyResult = await api.verifyToken(token);
+        authenticated = verifyResult.valid;
       } catch {
-        errors.push('无效的图标URL格式');
-      }
-    } else {
-      sanitizedData.icon = '';
-    }
-  }
-
-  // 验证描述 (可选)
-  if (data.description !== undefined) {
-    sanitizedData.description =
-      typeof data.description === 'string'
-        ? data.description.trim().slice(0, 500) // 限制长度
-        : '';
-  }
-
-  // 验证备注 (可选)
-  if (data.notes !== undefined) {
-    sanitizedData.notes =
-      typeof data.notes === 'string'
-        ? data.notes.trim().slice(0, 1000) // 限制长度
-        : '';
-  }
-
-  // 验证排序号
-  if (data.order_num === undefined || typeof data.order_num !== 'number') {
-    errors.push('排序号必须是数字');
-  } else {
-    sanitizedData.order_num = data.order_num;
-  }
-
-  // 验证 is_public (可选，默认为 1 - 公开)
-  if (data.is_public !== undefined) {
-    if (typeof data.is_public === 'number' && (data.is_public === 0 || data.is_public === 1)) {
-      sanitizedData.is_public = data.is_public;
-    } else {
-      errors.push('is_public 必须是 0 (私密) 或 1 (公开)');
-    }
-  } else {
-    sanitizedData.is_public = 1; // 默认公开
-  }
-
-  return {
-    valid: errors.length === 0,
-    errors,
-    sanitizedData: errors.length === 0 ? (sanitizedData as Site) : undefined,
-  };
-}
-
-function validateConfig(data: ConfigInput): { valid: boolean; errors?: string[] } {
-  const errors: string[] = [];
-
-  if (data.value === undefined || typeof data.value !== 'string') {
-    errors.push('配置值必须是字符串类型');
-  }
-
-  return { valid: errors.length === 0, errors };
-}
-
-// 声明ExportedHandler类型
-interface ExportedHandler {
-  fetch(request: Request, env: Env, ctx?: ExecutionContext): Response | Promise<Response>;
-}
-
-// 声明Cloudflare Workers的执行上下文类型
-interface ExecutionContext {
-  waitUntil(promise: Promise<unknown>): void;
-  passThroughOnException(): void;
-}
-
-// D1类型定义已移至 src/API/http.ts，此处引用即可
-// 注意：worker/index.ts 和 src/API/http.ts 在 Cloudflare Workers 中共享同一运行时
-// D1Database, D1PreparedStatement, D1Result 由 @cloudflare/workers-types 提供
-
-// ========== 新增辅助函数 ==========
-
-/**
- * 并发检测链接可用性（限制并发数 + SSRF 防护）
- */
-async function checkLinksConcurrent(
-  urls: string[],
-  concurrency: number = 5
-): Promise<LinkCheckResult[]> {
-  const results: LinkCheckResult[] = [];
-  const queue = [...urls];
-
-  async function worker(): Promise<void> {
-    while (queue.length > 0) {
-      const url = queue.shift();
-      if (!url) continue;
-
-      // SSRF 防护：只允许公网 http/https
-      let parsed: URL;
-      try {
-        parsed = new URL(url);
-      } catch {
-        results.push({ url, status: 'error', error: '无效的 URL 格式' });
-        continue;
-      }
-      if (!['http:', 'https:'].includes(parsed.protocol) || isBlockedHost(parsed.hostname)) {
-        results.push({ url, status: 'error', error: '不允许检测本地或内网地址' });
-        continue;
-      }
-
-      const startTime = Date.now();
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 10000); // 10秒超时
-
-        const response = await fetch(url, {
-          method: 'HEAD',
-          signal: controller.signal,
-          redirect: 'manual', // 不自动跟随重定向，手动处理
-        });
-
-        clearTimeout(timeoutId);
-        const duration = Date.now() - startTime;
-
-        if (response.status >= 200 && response.status < 300) {
-          results.push({ url, status: 'ok', statusCode: response.status, duration });
-        } else if (response.status >= 300 && response.status < 400) {
-          results.push({ url, status: 'redirect', statusCode: response.status, duration });
-        } else {
-          results.push({ url, status: 'error', statusCode: response.status, duration });
-        }
-      } catch (error: unknown) {
-        const err = error as Partial<Error>;
-        const duration = Date.now() - startTime;
-        if (err.name === 'AbortError') {
-          results.push({ url, status: 'timeout', error: '请求超时', duration });
-        } else {
-          results.push({ url, status: 'error', error: err.message || '未知错误', duration });
-        }
+        authenticated = false;
       }
     }
   }
 
-  // 启动并发 workers
-  const workers = Array(concurrency)
-    .fill(null)
-    .map(() => worker());
-  await Promise.all(workers);
+  const canReadData = !authEnabled || authenticated || guestAvailable;
+  if (!canReadData) {
+    return createJsonResponse(
+      {
+        auth: { enabled: authEnabled, guestAvailable, authenticated },
+        groups: null,
+        configs: null,
+      },
+      request,
+      { headers: { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authorization' } }
+    );
+  }
 
-  return results;
+  try {
+    await api.initDB();
+  } catch (initError) {
+    log({
+      level: 'warn',
+      message: '数据库自动初始化失败',
+      path: url.pathname,
+      method,
+      details: initError instanceof Error ? initError.message : initError,
+    });
+  }
+
+  const isAdminView = !authEnabled || authenticated;
+  const [groups, configs] = await Promise.all([
+    api.getGroupsWithSites(!isAdminView),
+    api.getConfigs(!isAdminView),
+  ]);
+
+  return createJsonResponse(
+    {
+      auth: { enabled: authEnabled, guestAvailable, authenticated },
+      groups,
+      configs,
+    },
+    request,
+    { headers: readCacheHeaders(isAdminView) }
+  );
+}
+
+async function handleFetchMeta(
+  request: Request,
+  url: URL,
+  ctx?: ExecutionContext
+): Promise<Response> {
+  const rawTarget = url.searchParams.get('url');
+  if (!rawTarget) {
+    return createJsonResponse({ success: false, message: '缺少 url 参数' }, request, {
+      status: 400,
+    });
+  }
+  const normalized = normalizeExternalUrl(rawTarget, false);
+  if (!normalized) {
+    return createJsonResponse({ success: false, message: '无效的 URL 格式' }, request, {
+      status: 400,
+    });
+  }
+
+  const parsed = new URL(normalized);
+  if (isBlockedHost(parsed.hostname)) {
+    return createJsonResponse({ success: false, message: '禁止访问本地或内网地址' }, request, {
+      status: 403,
+    });
+  }
+
+  const cache = (caches as unknown as { default: Cache }).default;
+  const cacheKey = new Request(
+    `https://${url.host}/api/meta?url=${encodeURIComponent(normalized)}`,
+    { method: 'GET' }
+  );
+  const cached = await cache.match(cacheKey);
+  if (cached) {
+    const cachedData = await cached.json();
+    return createJsonResponse(cachedData, request);
+  }
+
+  try {
+    const meta = await fetchPageMetadata(normalized);
+    const cacheable = Response.json(meta, {
+      headers: { 'Cache-Control': 'public, max-age=86400, s-maxage=86400' },
+    });
+    const putPromise = cache.put(cacheKey, cacheable);
+    if (ctx) ctx.waitUntil(putPromise);
+    return createJsonResponse(meta, request);
+  } catch (err) {
+    if (err instanceof Error && err.message === 'BLOCKED_HOST') {
+      return createJsonResponse({ success: false, message: '禁止访问本地或内网地址' }, request, {
+        status: 403,
+      });
+    }
+    const fallbackDomain = parsed.hostname;
+    return createJsonResponse(
+      {
+        title: fallbackDomain.replace(/^www\./i, ''),
+        description: '',
+        icon: `https://www.faviconextractor.com/favicon/${fallbackDomain}?larger=true`,
+      },
+      request
+    );
+  }
 }

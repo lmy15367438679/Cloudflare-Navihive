@@ -7,6 +7,7 @@ import {
   GroupWithSites,
   LinkCheckResult,
   BootstrapResponse,
+  SiteMetadata,
 } from './http';
 // 模拟数据
 const mockGroups: Group[] = [
@@ -480,6 +481,21 @@ export class MockNavigationClient {
       duration: Math.floor(Math.random() * 500) + 100,
     }));
     return { success: true, results };
+  }
+
+  async fetchSiteMeta(url: string): Promise<SiteMetadata> {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    try {
+      const normalized = /^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`;
+      const host = new URL(normalized).hostname;
+      return {
+        title: host.replace(/^www\./i, ''),
+        description: `${host} 站点资源`,
+        icon: `https://www.faviconextractor.com/favicon/${host}?larger=true`,
+      };
+    } catch {
+      return { title: '', description: '', icon: '' };
+    }
   }
 
   // 书签脚本添加站点

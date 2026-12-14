@@ -1,5 +1,5 @@
 // src/hooks/useData.ts
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import { Site, Group, GroupWithSites, ExportData } from '../API/http';
 import { NavigationClient } from '../API/client';
 import { MockNavigationClient } from '../API/mock';
@@ -16,12 +16,55 @@ interface FetchDataOptions {
   silent?: boolean;
 }
 
+export interface PendingUndo {
+  label: string;
+  undo: () => void;
+}
+
+interface PendingDeleteJob {
+  timer: ReturnType<typeof setTimeout>;
+  commit: () => Promise<void>;
+  restore: () => void;
+}
+
+const UNDO_DELAY_MS = 5000;
+
 export function useData({ api, onError, initialGroups }: UseDataOptions) {
   const hasInitial = Array.isArray(initialGroups) && initialGroups.length > 0;
   const [groups, setGroups] = useState<GroupWithSites[]>(initialGroups ?? []);
   const [loading, setLoading] = useState(!hasInitial);
   const [error, setError] = useState<string | null>(null);
+  const [pendingUndo, setPendingUndo] = useState<PendingUndo | null>(null);
+
   const hasDataRef = useRef(hasInitial);
+  const groupsRef = useRef<GroupWithSites[]>(groups);
+  groupsRef.current = groups;
+  const pendingJobRef = useRef<PendingDeleteJob | null>(null);
+
+  // 组件卸载时立刻提交待确认的删除任务，避免刷新页面丢失删除操作
+  useEffect(() => {
+    return () => {
+      const job = pendingJobRef.current;
+      if (job) {
+        clearTimeout(job.timer);
+        pendingJobRef.current = null;
+        void job.commit();
+      }
+    };
+  }, []);
+
+  const flushPendingDelete = useCallback(async () => {
+    const job = pendingJobRef.current;
+    if (!job) return;
+    clearTimeout(job.timer);
+    pendingJobRef.current = null;
+    setPendingUndo(null);
+    await job.commit();
+  }, []);
+
+  const dismissUndo = useCallback(() => {
+    void flushPendingDelete();
+  }, [flushPendingDelete]);
 
   const hydrateGroups = useCallback((nextGroups: GroupWithSites[]) => {
     hasDataRef.current = true;
@@ -35,7 +78,6 @@ export function useData({ api, onError, initialGroups }: UseDataOptions) {
       const silent = options?.silent ?? false;
       try {
         setError(null);
-        // 静默刷新：已有数据时保持当前 UI 稳定，后台更新数据
         if (!silent || !hasDataRef.current) {
           setLoading(true);
         }
@@ -53,73 +95,196 @@ export function useData({ api, onError, initialGroups }: UseDataOptions) {
     [api, onError]
   );
 
-  // 更新站点（静默刷新：不卸载页面触发骨架屏，保留当前滚动位置）
+  // 更新站点（乐观更新：立即反映到界面，失败自动回滚）
   const handleSiteUpdate = useCallback(
     async (updatedSite: Site) => {
+      if (!updatedSite.id) return;
+      const previous = groupsRef.current;
+      setGroups((curr) =>
+        curr.map((g) => {
+          const withoutSite = g.sites.filter((s) => s.id !== updatedSite.id);
+          if (g.id === updatedSite.group_id) {
+            const existsInGroup = g.sites.some((s) => s.id === updatedSite.id);
+            const nextSites = existsInGroup
+              ? g.sites.map((s) => (s.id === updatedSite.id ? { ...s, ...updatedSite } : s))
+              : [...withoutSite, updatedSite];
+            return { ...g, sites: nextSites };
+          }
+          return withoutSite.length !== g.sites.length ? { ...g, sites: withoutSite } : g;
+        })
+      );
+
       try {
-        if (updatedSite.id) {
-          await api.updateSite(updatedSite.id, updatedSite);
-          await fetchData({ silent: true });
-        }
+        await api.updateSite(updatedSite.id, updatedSite);
+        await fetchData({ silent: true });
       } catch (err) {
+        setGroups(previous);
         onError('更新站点失败: ' + (err as Error).message);
       }
     },
     [api, fetchData, onError]
   );
 
-  // 删除站点
+  // 删除站点（乐观删除 + 5 秒可撤销 Toast）
   const handleSiteDelete = useCallback(
     async (siteId: number) => {
-      try {
-        await api.deleteSite(siteId);
-        await fetchData({ silent: true });
-      } catch (err) {
-        onError('删除站点失败: ' + (err as Error).message);
+      await flushPendingDelete();
+
+      const previous = groupsRef.current;
+      let deletedName = '站点';
+      for (const g of previous) {
+        const found = g.sites.find((s) => s.id === siteId);
+        if (found) {
+          deletedName = found.name;
+          break;
+        }
       }
+
+      setGroups((curr) =>
+        curr.map((g) => ({
+          ...g,
+          sites: g.sites.filter((s) => s.id !== siteId),
+        }))
+      );
+
+      const commit = async () => {
+        try {
+          await api.deleteSite(siteId);
+        } catch (err) {
+          setGroups(previous);
+          onError('删除站点失败: ' + (err as Error).message);
+        }
+      };
+
+      const restore = () => {
+        setGroups(previous);
+      };
+
+      const timer = setTimeout(() => {
+        pendingJobRef.current = null;
+        setPendingUndo(null);
+        void commit();
+      }, UNDO_DELAY_MS);
+
+      pendingJobRef.current = { timer, commit, restore };
+      setPendingUndo({
+        label: `已删除站点「${deletedName}」`,
+        undo: () => {
+          const job = pendingJobRef.current;
+          if (job) {
+            clearTimeout(job.timer);
+            pendingJobRef.current = null;
+            job.restore();
+          }
+          setPendingUndo(null);
+        },
+      });
     },
-    [api, fetchData, onError]
+    [api, flushPendingDelete, onError]
   );
 
-  // 快速移动站点到其他分组
+  // 快速移动站点到其他分组（乐观移动）
   const handleMoveGroup = useCallback(
     async (siteId: number, targetGroupId: number) => {
+      const previous = groupsRef.current;
+      let movedSite: Site | null = null;
+      for (const g of previous) {
+        const found = g.sites.find((s) => s.id === siteId);
+        if (found) {
+          movedSite = { ...found, group_id: targetGroupId };
+          break;
+        }
+      }
+
+      if (movedSite) {
+        const nextSite = movedSite;
+        setGroups((curr) =>
+          curr.map((g) => {
+            const filtered = g.sites.filter((s) => s.id !== siteId);
+            if (g.id === targetGroupId) {
+              return { ...g, sites: [...filtered, nextSite] };
+            }
+            return filtered.length !== g.sites.length ? { ...g, sites: filtered } : g;
+          })
+        );
+      }
+
       try {
         await api.moveSiteToGroup(siteId, targetGroupId);
         await fetchData({ silent: true });
       } catch (err) {
+        setGroups(previous);
         onError('移动站点失败: ' + (err as Error).message);
       }
     },
     [api, fetchData, onError]
   );
 
-  // 更新分组
+  // 更新分组（乐观更新）
   const handleGroupUpdate = useCallback(
     async (updatedGroup: Group) => {
+      if (!updatedGroup.id) return;
+      const previous = groupsRef.current;
+      setGroups((curr) =>
+        curr.map((g) => (g.id === updatedGroup.id ? { ...g, ...updatedGroup } : g))
+      );
+
       try {
-        if (updatedGroup.id) {
-          await api.updateGroup(updatedGroup.id, updatedGroup);
-          await fetchData({ silent: true });
-        }
+        await api.updateGroup(updatedGroup.id, updatedGroup);
+        await fetchData({ silent: true });
       } catch (err) {
+        setGroups(previous);
         onError('更新分组失败: ' + (err as Error).message);
       }
     },
     [api, fetchData, onError]
   );
 
-  // 删除分组
+  // 删除分组（乐观删除 + 5 秒可撤销 Toast）
   const handleGroupDelete = useCallback(
     async (groupId: number) => {
-      try {
-        await api.deleteGroup(groupId);
-        await fetchData({ silent: true });
-      } catch (err) {
-        onError('删除分组失败: ' + (err as Error).message);
-      }
+      await flushPendingDelete();
+
+      const previous = groupsRef.current;
+      const target = previous.find((g) => g.id === groupId);
+      const deletedName = target?.name || '分组';
+
+      setGroups((curr) => curr.filter((g) => g.id !== groupId));
+
+      const commit = async () => {
+        try {
+          await api.deleteGroup(groupId);
+        } catch (err) {
+          setGroups(previous);
+          onError('删除分组失败: ' + (err as Error).message);
+        }
+      };
+
+      const restore = () => {
+        setGroups(previous);
+      };
+
+      const timer = setTimeout(() => {
+        pendingJobRef.current = null;
+        setPendingUndo(null);
+        void commit();
+      }, UNDO_DELAY_MS);
+
+      pendingJobRef.current = { timer, commit, restore };
+      setPendingUndo({
+        label: `已删除分组「${deletedName}」`,
+        undo: () => {
+          const job = pendingJobRef.current;
+          if (job) {
+            clearTimeout(job.timer);
+            pendingJobRef.current = null;
+            job.restore();
+          }
+          setPendingUndo(null);
+        },
+      });
     },
-    [api, fetchData, onError]
+    [api, flushPendingDelete, onError]
   );
 
   // 创建分组
@@ -150,17 +315,17 @@ export function useData({ api, onError, initialGroups }: UseDataOptions) {
 
   // 导出数据（保留分组 is_public，并用 Blob 下载避免大数据量触发 data: URI 长度限制）
   const handleExportData = useCallback(
-    async (groups: GroupWithSites[], configs: Record<string, string>) => {
+    async (currentGroups: GroupWithSites[], configs: Record<string, string>) => {
       try {
         const allSites: Site[] = [];
-        groups.forEach((group) => {
+        currentGroups.forEach((group) => {
           if (group.sites && group.sites.length > 0) {
             allSites.push(...group.sites);
           }
         });
 
         const exportData: ExportData = {
-          groups: groups.map((group) => ({
+          groups: currentGroups.map((group) => ({
             id: group.id,
             name: group.name,
             order_num: group.order_num,
@@ -260,6 +425,8 @@ export function useData({ api, onError, initialGroups }: UseDataOptions) {
     loading,
     setLoading,
     error,
+    pendingUndo,
+    dismissUndo,
     fetchData,
     handleSiteUpdate,
     handleSiteDelete,

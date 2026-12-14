@@ -7,6 +7,7 @@ import {
   GroupWithSites,
   LinkCheckResult,
   BootstrapResponse,
+  SiteMetadata,
 } from './http';
 export class NavigationClient {
   private baseUrl: string;
@@ -327,6 +328,16 @@ export class NavigationClient {
       body: JSON.stringify({ urls }),
       signal,
     });
+  }
+
+  // 智能抓取网页标题、描述与图标（用于新增/编辑站点一键填充）
+  async fetchSiteMeta(url: string): Promise<SiteMetadata> {
+    const response = await this.request(`meta?url=${encodeURIComponent(url)}`);
+    return {
+      title: response.title || '',
+      description: response.description || '',
+      icon: response.icon || '',
+    };
   }
 
   // 书签脚本添加站点

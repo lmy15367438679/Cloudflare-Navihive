@@ -73,8 +73,8 @@ interface GroupCardProps {
   favoriteIds?: Set<number>;
   /** 切换收藏状态 */
   onToggleFavorite?: (siteId: number) => void;
-  /** 复制站点链接回调 */
-  onCopyUrl?: (url: string) => void;
+  /** 复制站点链接或 Markdown 回调 */
+  onCopyUrl?: (value: string, label?: string) => void;
   /** 访问站点回调（更新最近访问列表） */
   onSiteVisit?: (siteId: number) => void;
 }

@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } fro
 
 import { NavigationClient } from './API/client';
 import { MockNavigationClient } from './API/mock';
-import { Site, Group } from './API/http';
+import { Site } from './API/http';
 import { GroupWithSites } from './types';
 import GroupCard from './components/GroupCard';
 import SiteCard from './components/SiteCard';
@@ -13,6 +13,10 @@ import LoginForm from './components/LoginForm';
 import LoadingSkeleton from './components/LoadingSkeleton';
 import EmptyState from './components/EmptyState';
 import SearchDialog from './components/SearchDialog';
+import AddGroupDialog from './components/AddGroupDialog';
+import AddSiteDialog from './components/AddSiteDialog';
+import ImportDataDialog from './components/ImportDataDialog';
+import ShortcutsDialog from './components/ShortcutsDialog';
 import { sanitizeCSS, isSecureUrl, extractDomain } from './utils/url';
 import { SearchResultItem } from './utils/search';
 import { useAuth, type BootstrapPayload } from './hooks/useAuth';
@@ -63,23 +67,19 @@ import {
   Stack,
   ThemeProvider,
   CssBaseline,
-  TextField,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogContentText,
-  DialogTitle,
   IconButton,
   Snackbar,
-  InputAdornment,
-  FormControlLabel,
-  Switch,
+  ToggleButtonGroup,
+  ToggleButton,
+  Tooltip,
 } from '@mui/material';
-import CloseIcon from '@mui/icons-material/Close';
-import AutoFixHighIcon from '@mui/icons-material/AutoFixHigh';
 import UnfoldLessIcon from '@mui/icons-material/UnfoldLess';
 import UnfoldMoreIcon from '@mui/icons-material/UnfoldMore';
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
+import GridViewIcon from '@mui/icons-material/GridView';
+import ViewListIcon from '@mui/icons-material/ViewList';
+import AppsIcon from '@mui/icons-material/Apps';
+import KeyboardIcon from '@mui/icons-material/Keyboard';
 
 // 根据环境选择使用真实API还是模拟API
 const isDevEnvironment = import.meta.env.DEV;
@@ -235,8 +235,42 @@ function App() {
     });
   }, []);
 
-  // ========== 全局搜索 Command Palette（⌘K / Ctrl+K / /） ==========
+  // ========== 本地布局密度（标准网格 / 紧凑列表 / 极简图标墙） ==========
+  const [layoutMode, setLayoutMode] = useState<'grid' | 'list' | 'icons'>(() => {
+    try {
+      const saved = localStorage.getItem('navihive_layout_mode');
+      if (saved === 'list' || saved === 'icons' || saved === 'grid') return saved;
+    } catch {
+      // 忽略存储不可用
+    }
+    return 'grid';
+  });
+
+  useEffect(() => {
+    const html = document.documentElement;
+    if (layoutMode === 'grid') {
+      html.removeAttribute('data-layout');
+    } else {
+      html.setAttribute('data-layout', layoutMode);
+    }
+  }, [layoutMode]);
+
+  const handleLayoutChange = useCallback(
+    (_e: React.MouseEvent<HTMLElement>, next: 'grid' | 'list' | 'icons' | null) => {
+      if (!next) return;
+      setLayoutMode(next);
+      try {
+        localStorage.setItem('navihive_layout_mode', next);
+      } catch {
+        // 忽略存储不可用
+      }
+    },
+    []
+  );
+
+  // ========== 全局搜索 Command Palette 与快捷键面板 ==========
   const [openSearch, setOpenSearch] = useState(false);
+  const [openShortcuts, setOpenShortcuts] = useState(false);
 
   // ========== 错误提示与轻提示 ==========
   const [snackbarOpen, setSnackbarOpen] = useState(false);
@@ -252,19 +286,21 @@ function App() {
     console.error(errorMessage);
   }, []);
 
-  const handleCopyUrl = useCallback(() => {
-    setToastMessage('已复制站点链接');
+  const handleCopyUrl = useCallback((_value: string, label?: string) => {
+    setToastMessage(label || '已复制站点链接');
     setToastOpen(true);
   }, []);
 
   const handleCloseSnackbar = () => setSnackbarOpen(false);
 
-  // ========== 数据层（带 SWR 快照首帧直出） ==========
+  // ========== 数据层（带 SWR 快照首帧直出 + 乐观更新与撤销） ==========
   const {
     groups,
     setGroups,
     hydrateGroups,
     loading,
+    pendingUndo,
+    dismissUndo,
     fetchData,
     handleSiteUpdate,
     handleSiteDelete,
@@ -604,77 +640,53 @@ function App() {
     }
   }, [groups, fetchData]);
 
-  // ========== 新增分组/站点对话框 ==========
+  // ========== 新增分组/站点/导入对话框（独立组件隔离表单输入重渲染） ==========
   const [openAddGroup, setOpenAddGroup] = useState(false);
   const [openAddSite, setOpenAddSite] = useState(false);
-  const [submittingGroup, setSubmittingGroup] = useState(false);
-  const [submittingSite, setSubmittingSite] = useState(false);
-  const [newGroup, setNewGroup] = useState<Partial<Group>>({
-    name: '',
-    order_num: 0,
-    is_public: 1,
-  });
-  const [newSite, setNewSite] = useState<Partial<Site>>({
-    name: '',
-    url: '',
-    icon: '',
-    description: '',
-    notes: '',
-    order_num: 0,
-    group_id: 0,
-    is_public: 1,
-  });
+  const [addSiteTargetGroupId, setAddSiteTargetGroupId] = useState<number | null>(null);
+  const [openImport, setOpenImport] = useState(false);
 
   const handleOpenAddGroup = useCallback(() => {
-    setNewGroup({ name: '', order_num: groups.length, is_public: 1 });
     setOpenAddGroup(true);
-  }, [groups.length]);
+  }, []);
 
-  const handleCloseAddGroup = () => setOpenAddGroup(false);
+  const handleCloseAddGroup = useCallback(() => setOpenAddGroup(false), []);
 
-  const handleGroupInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setNewGroup({ ...newGroup, [e.target.name]: e.target.value });
-  };
+  const handleOpenAddSite = useCallback((groupId: number) => {
+    setAddSiteTargetGroupId(groupId);
+    setOpenAddSite(true);
+  }, []);
 
-  const handleCreateGroupClick = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if (submittingGroup) return;
-    if (!newGroup.name?.trim()) {
-      handleError('分组名称不能为空');
-      return;
-    }
-    setSubmittingGroup(true);
-    try {
-      await handleCreateGroup({ ...newGroup, name: newGroup.name.trim() } as Group);
-      handleCloseAddGroup();
-      setNewGroup({ name: '', order_num: 0, is_public: 1 });
-    } finally {
-      setSubmittingGroup(false);
-    }
-  };
+  const handleCloseAddSite = useCallback(() => setOpenAddSite(false), []);
+  const handleOpenImport = useCallback(() => setOpenImport(true), []);
+  const handleCloseImport = useCallback(() => setOpenImport(false), []);
 
-  const handleOpenAddSite = useCallback(
-    (groupId: number) => {
-      const group = groups.find((g) => g.id === groupId);
-      const maxOrderNum = group?.sites.length
-        ? Math.max(...group.sites.map((s) => s.order_num)) + 1
-        : 0;
-      setNewSite({
-        name: '',
-        url: '',
-        icon: '',
-        description: '',
-        notes: '',
-        group_id: groupId,
-        order_num: maxOrderNum,
-        is_public: 1,
-      });
-      setOpenAddSite(true);
-    },
-    [groups]
-  );
-
-  const handleCloseAddSite = () => setOpenAddSite(false);
+  // 全局单键快捷键：t 切主题 / n 新增站点（管理员） / ? 打开快捷键速查表
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === '?') {
+        e.preventDefault();
+        setOpenShortcuts((prev) => !prev);
+      } else if (e.key.toLowerCase() === 't') {
+        e.preventDefault();
+        toggleTheme();
+      } else if (e.key.toLowerCase() === 'n' && isAuthenticated && groups.length > 0) {
+        e.preventDefault();
+        setAddSiteTargetGroupId(activeGroupId ?? groups[0]?.id ?? null);
+        setOpenAddSite(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [toggleTheme, isAuthenticated, groups, activeGroupId]);
 
   // 渲染单个分组卡片：普通模式全量渲染与虚拟化列表（renderGroup）共用同一实现，
   // 保证两种路径下 GroupCard 收到的 props 完全一致。
@@ -732,75 +744,6 @@ function App() {
       handleSiteVisit,
     ]
   );
-
-  const handleSiteInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setNewSite({ ...newSite, [e.target.name]: e.target.value });
-  };
-
-  const handleCreateSiteClick = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if (submittingSite) return;
-    if (!newSite.name?.trim() || !newSite.url?.trim()) {
-      handleError('站点名称和URL不能为空');
-      return;
-    }
-    setSubmittingSite(true);
-    try {
-      await handleCreateSite({
-        ...newSite,
-        name: newSite.name.trim(),
-        url: newSite.url.trim(),
-      } as Site);
-      handleCloseAddSite();
-    } finally {
-      setSubmittingSite(false);
-    }
-  };
-
-  // ========== 导入导出 ==========
-  const [openImport, setOpenImport] = useState(false);
-  const [importFile, setImportFile] = useState<File | null>(null);
-  const [importError, setImportError] = useState<string | null>(null);
-  const [importLoading, setImportLoading] = useState(false);
-
-  const handleOpenImport = () => {
-    setImportFile(null);
-    setImportError(null);
-    setOpenImport(true);
-  };
-
-  const handleCloseImport = () => setOpenImport(false);
-
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      const selectedFile = e.target.files[0];
-      if (selectedFile) {
-        setImportFile(selectedFile);
-        setImportError(null);
-      }
-    }
-  };
-
-  const handleImportDataClick = async () => {
-    if (!importFile) {
-      handleError('请选择要导入的文件');
-      return;
-    }
-    setImportLoading(true);
-    setImportError(null);
-
-    const result = await handleImportData(importFile);
-
-    if (result.success && result.message) {
-      setImportResultMessage(result.message);
-      setImportResultOpen(true);
-      await fetchConfigs();
-      handleCloseImport();
-    } else if (!result.success) {
-      setImportError('导入失败');
-    }
-    setImportLoading(false);
-  };
 
   // ========== 新增功能对话框状态 ==========
   const [openLinkChecker, setOpenLinkChecker] = useState(false);
@@ -1091,6 +1034,40 @@ function App() {
         </Alert>
       </Snackbar>
 
+      {/* 乐观删除 5 秒可撤销 Snackbar */}
+      <Snackbar
+        open={Boolean(pendingUndo)}
+        onClose={(_e, reason) => {
+          if (reason !== 'clickaway') dismissUndo();
+        }}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+      >
+        <Alert
+          severity='info'
+          variant='filled'
+          sx={{
+            bgcolor: 'var(--color-elevated)',
+            color: 'var(--text-primary)',
+            border: '1px solid var(--color-border-strong)',
+            alignItems: 'center',
+            '& .MuiAlert-icon': { color: 'var(--color-accent)' },
+          }}
+          action={
+            pendingUndo && (
+              <Button
+                size='small'
+                onClick={pendingUndo.undo}
+                sx={{ color: 'var(--color-accent)', fontWeight: 700 }}
+              >
+                撤销
+              </Button>
+            )
+          }
+        >
+          {pendingUndo?.label}
+        </Alert>
+      </Snackbar>
+
       <AppLayout
         backgroundImage={
           effectiveConfigs['site.backgroundImage'] &&
@@ -1214,36 +1191,137 @@ function App() {
                 </Typography>
               </Box>
 
-              {!isFavoritesView && activeGroupId === null && groups.length > 1 && (
-                <Button
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                <ToggleButtonGroup
+                  value={layoutMode}
+                  exclusive
                   size='small'
-                  variant='outlined'
-                  onClick={handleToggleCollapseAll}
-                  startIcon={
-                    allCollapsed ? (
-                      <UnfoldMoreIcon fontSize='small' />
-                    ) : (
-                      <UnfoldLessIcon fontSize='small' />
-                    )
-                  }
+                  onChange={handleLayoutChange}
+                  aria-label='切换视图布局'
                   sx={{
-                    borderColor: 'var(--color-border)',
-                    color: 'var(--text-secondary)',
-                    '&:hover': {
-                      borderColor: 'var(--color-border-strong)',
-                      bgcolor: 'var(--color-card-hover)',
+                    '& .MuiToggleButton-root': {
+                      px: 1,
+                      py: 0.5,
+                      borderColor: 'var(--color-border)',
+                      color: 'var(--text-secondary)',
+                      '&.Mui-selected': {
+                        color: 'var(--color-accent)',
+                        bgcolor: 'var(--color-accent-dim)',
+                        borderColor: 'var(--color-accent-muted)',
+                      },
                     },
                   }}
                 >
-                  {allCollapsed ? '全部展开' : '全部折叠'}
-                </Button>
-              )}
+                  <ToggleButton value='grid' aria-label='标准卡片视图'>
+                    <Tooltip title='标准卡片'>
+                      <GridViewIcon sx={{ fontSize: 16 }} />
+                    </Tooltip>
+                  </ToggleButton>
+                  <ToggleButton value='list' aria-label='紧凑列表视图'>
+                    <Tooltip title='紧凑列表'>
+                      <ViewListIcon sx={{ fontSize: 16 }} />
+                    </Tooltip>
+                  </ToggleButton>
+                  <ToggleButton value='icons' aria-label='极简图标墙'>
+                    <Tooltip title='极简图标墙'>
+                      <AppsIcon sx={{ fontSize: 16 }} />
+                    </Tooltip>
+                  </ToggleButton>
+                </ToggleButtonGroup>
+
+                {!isFavoritesView && activeGroupId === null && groups.length > 1 && (
+                  <Button
+                    size='small'
+                    variant='outlined'
+                    onClick={handleToggleCollapseAll}
+                    startIcon={
+                      allCollapsed ? (
+                        <UnfoldMoreIcon fontSize='small' />
+                      ) : (
+                        <UnfoldLessIcon fontSize='small' />
+                      )
+                    }
+                    sx={{
+                      borderColor: 'var(--color-border)',
+                      color: 'var(--text-secondary)',
+                      '&:hover': {
+                        borderColor: 'var(--color-border-strong)',
+                        bgcolor: 'var(--color-card-hover)',
+                      },
+                    }}
+                  >
+                    {allCollapsed ? '全部展开' : '全部折叠'}
+                  </Button>
+                )}
+
+                <Tooltip title='键盘快捷键 (?)'>
+                  <IconButton
+                    size='small'
+                    aria-label='键盘快捷键'
+                    onClick={() => setOpenShortcuts(true)}
+                    sx={{
+                      border: '1px solid var(--color-border)',
+                      color: 'var(--text-tertiary)',
+                      '&:hover': {
+                        color: 'var(--text-primary)',
+                        borderColor: 'var(--color-border-strong)',
+                        bgcolor: 'var(--color-card-hover)',
+                      },
+                    }}
+                  >
+                    <KeyboardIcon sx={{ fontSize: 16 }} />
+                  </IconButton>
+                </Tooltip>
+              </Box>
             </Box>
           ) : (
-            !isFavoritesView &&
-            activeGroupId === null &&
-            groups.length > 1 && (
-              <Box sx={{ display: 'flex', justifyContent: 'flex-end', mb: 1.5 }}>
+            <Box
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'flex-end',
+                gap: 1,
+                mb: 1.5,
+              }}
+            >
+              <ToggleButtonGroup
+                value={layoutMode}
+                exclusive
+                size='small'
+                onChange={handleLayoutChange}
+                aria-label='切换视图布局'
+                sx={{
+                  '& .MuiToggleButton-root': {
+                    px: 1,
+                    py: 0.4,
+                    borderColor: 'var(--color-border)',
+                    color: 'var(--text-secondary)',
+                    '&.Mui-selected': {
+                      color: 'var(--color-accent)',
+                      bgcolor: 'var(--color-accent-dim)',
+                      borderColor: 'var(--color-accent-muted)',
+                    },
+                  },
+                }}
+              >
+                <ToggleButton value='grid' aria-label='标准卡片视图'>
+                  <Tooltip title='标准卡片'>
+                    <GridViewIcon sx={{ fontSize: 16 }} />
+                  </Tooltip>
+                </ToggleButton>
+                <ToggleButton value='list' aria-label='紧凑列表视图'>
+                  <Tooltip title='紧凑列表'>
+                    <ViewListIcon sx={{ fontSize: 16 }} />
+                  </Tooltip>
+                </ToggleButton>
+                <ToggleButton value='icons' aria-label='极简图标墙'>
+                  <Tooltip title='极简图标墙'>
+                    <AppsIcon sx={{ fontSize: 16 }} />
+                  </Tooltip>
+                </ToggleButton>
+              </ToggleButtonGroup>
+
+              {!isFavoritesView && activeGroupId === null && groups.length > 1 && (
                 <Button
                   size='small'
                   variant='text'
@@ -1259,8 +1337,8 @@ function App() {
                 >
                   {allCollapsed ? '全部展开' : '全部折叠'}
                 </Button>
-              </Box>
-            )
+              )}
+            </Box>
           )}
 
           {/* 排序模式工具栏 */}
@@ -1400,294 +1478,43 @@ function App() {
             </Box>
           )}
 
-          {/* 新增分组对话框（按需挂载 + form 回车提交） */}
-          {openAddGroup && (
-            <Dialog open={openAddGroup} onClose={handleCloseAddGroup} maxWidth='sm' fullWidth>
-              <DialogTitle>
-                新增分组
-                <IconButton
-                  aria-label='关闭'
-                  onClick={handleCloseAddGroup}
-                  size='small'
-                  sx={{ position: 'absolute', right: 12, top: 12 }}
-                >
-                  <CloseIcon fontSize='small' />
-                </IconButton>
-              </DialogTitle>
-              <form onSubmit={handleCreateGroupClick}>
-                <DialogContent>
-                  <DialogContentText sx={{ mb: 2 }}>请输入新分组的信息</DialogContentText>
-                  <TextField
-                    autoFocus
-                    required
-                    margin='dense'
-                    id='group-name'
-                    name='name'
-                    label='分组名称'
-                    type='text'
-                    fullWidth
-                    variant='outlined'
-                    value={newGroup.name}
-                    onChange={handleGroupInputChange}
-                    sx={{ mb: 2 }}
-                  />
-                  <FormControlLabel
-                    control={
-                      <Switch
-                        checked={newGroup.is_public !== 0}
-                        onChange={(e) =>
-                          setNewGroup({ ...newGroup, is_public: e.target.checked ? 1 : 0 })
-                        }
-                        color='primary'
-                      />
-                    }
-                    label={
-                      <Box>
-                        <Typography variant='body1'>
-                          {newGroup.is_public !== 0 ? '公开分组' : '私密分组'}
-                        </Typography>
-                        <Typography variant='caption' color='text.secondary'>
-                          {newGroup.is_public !== 0
-                            ? '所有访客都可以看到此分组'
-                            : '只有管理员登录后才能看到此分组'}
-                        </Typography>
-                      </Box>
-                    }
-                  />
-                </DialogContent>
-                <DialogActions sx={{ px: 3, pb: 3 }}>
-                  <Button
-                    type='button'
-                    onClick={handleCloseAddGroup}
-                    variant='outlined'
-                    disabled={submittingGroup}
-                  >
-                    取消
-                  </Button>
-                  <Button
-                    type='submit'
-                    variant='contained'
-                    color='primary'
-                    disabled={submittingGroup || !newGroup.name?.trim()}
-                  >
-                    {submittingGroup ? '创建中...' : '创建'}
-                  </Button>
-                </DialogActions>
-              </form>
-            </Dialog>
-          )}
+          {/* 独立拆分的新增分组 / 新增站点（含智能抓取元信息）/ 导入数据 / 快捷键对话框 */}
+          <AddGroupDialog
+            open={openAddGroup}
+            defaultOrderNum={groups.length}
+            onClose={handleCloseAddGroup}
+            onCreate={handleCreateGroup}
+            onError={handleError}
+          />
 
-          {/* 新增站点对话框（按需挂载 + form 回车提交） */}
-          {openAddSite && (
-            <Dialog open={openAddSite} onClose={handleCloseAddSite} maxWidth='md' fullWidth>
-              <DialogTitle>
-                新增站点
-                <IconButton
-                  aria-label='关闭'
-                  onClick={handleCloseAddSite}
-                  size='small'
-                  sx={{ position: 'absolute', right: 12, top: 12 }}
-                >
-                  <CloseIcon fontSize='small' />
-                </IconButton>
-              </DialogTitle>
-              <form onSubmit={handleCreateSiteClick}>
-                <DialogContent>
-                  <DialogContentText sx={{ mb: 2 }}>请输入新站点的信息</DialogContentText>
-                  <Stack spacing={2}>
-                    <Box
-                      sx={{ display: 'flex', gap: 2, flexDirection: { xs: 'column', sm: 'row' } }}
-                    >
-                      <Box sx={{ flex: 1 }}>
-                        <TextField
-                          autoFocus
-                          required
-                          margin='dense'
-                          id='site-name'
-                          name='name'
-                          label='站点名称'
-                          type='text'
-                          fullWidth
-                          variant='outlined'
-                          value={newSite.name}
-                          onChange={handleSiteInputChange}
-                        />
-                      </Box>
-                      <Box sx={{ flex: 1 }}>
-                        <TextField
-                          required
-                          margin='dense'
-                          id='site-url'
-                          name='url'
-                          label='站点URL'
-                          type='url'
-                          fullWidth
-                          variant='outlined'
-                          value={newSite.url}
-                          onChange={handleSiteInputChange}
-                        />
-                      </Box>
-                    </Box>
-                    <TextField
-                      margin='dense'
-                      id='site-icon'
-                      name='icon'
-                      label='图标URL'
-                      type='url'
-                      fullWidth
-                      variant='outlined'
-                      value={newSite.icon}
-                      onChange={handleSiteInputChange}
-                      slotProps={{
-                        input: {
-                          endAdornment: (
-                            <InputAdornment position='end'>
-                              <IconButton
-                                onClick={() => {
-                                  if (!newSite.url) {
-                                    handleError('请先输入站点URL');
-                                    return;
-                                  }
-                                  const domain = extractDomain(newSite.url);
-                                  if (domain) {
-                                    const actualIconApi =
-                                      configs['site.iconApi'] ||
-                                      'https://www.faviconextractor.com/favicon/{domain}?larger=true';
-                                    setNewSite({
-                                      ...newSite,
-                                      icon: actualIconApi.replace('{domain}', domain),
-                                    });
-                                  } else {
-                                    handleError('无法从URL中获取域名');
-                                  }
-                                }}
-                                edge='end'
-                                title='自动获取图标'
-                              >
-                                <AutoFixHighIcon />
-                              </IconButton>
-                            </InputAdornment>
-                          ),
-                        },
-                      }}
-                    />
-                    <TextField
-                      margin='dense'
-                      id='site-description'
-                      name='description'
-                      label='站点描述'
-                      type='text'
-                      fullWidth
-                      variant='outlined'
-                      value={newSite.description}
-                      onChange={handleSiteInputChange}
-                    />
-                    <TextField
-                      margin='dense'
-                      id='site-notes'
-                      name='notes'
-                      label='备注'
-                      type='text'
-                      fullWidth
-                      multiline
-                      rows={2}
-                      variant='outlined'
-                      value={newSite.notes}
-                      onChange={handleSiteInputChange}
-                    />
-                    <FormControlLabel
-                      control={
-                        <Switch
-                          checked={newSite.is_public !== 0}
-                          onChange={(e) =>
-                            setNewSite({ ...newSite, is_public: e.target.checked ? 1 : 0 })
-                          }
-                          color='primary'
-                        />
-                      }
-                      label={
-                        <Box>
-                          <Typography variant='body1'>
-                            {newSite.is_public !== 0 ? '公开站点' : '私密站点'}
-                          </Typography>
-                          <Typography variant='caption' color='text.secondary'>
-                            {newSite.is_public !== 0
-                              ? '所有访客都可以看到此站点'
-                              : '只有管理员登录后才能看到此站点'}
-                          </Typography>
-                        </Box>
-                      }
-                    />
-                  </Stack>
-                </DialogContent>
-                <DialogActions sx={{ px: 3, pb: 3 }}>
-                  <Button
-                    type='button'
-                    onClick={handleCloseAddSite}
-                    variant='outlined'
-                    disabled={submittingSite}
-                  >
-                    取消
-                  </Button>
-                  <Button
-                    type='submit'
-                    variant='contained'
-                    color='primary'
-                    disabled={submittingSite || !newSite.name?.trim() || !newSite.url?.trim()}
-                  >
-                    {submittingSite ? '创建中...' : '创建'}
-                  </Button>
-                </DialogActions>
-              </form>
-            </Dialog>
-          )}
+          <AddSiteDialog
+            open={openAddSite}
+            initialGroupId={addSiteTargetGroupId}
+            groups={groups}
+            iconApi={effectiveConfigs['site.iconApi']}
+            onClose={handleCloseAddSite}
+            onCreate={handleCreateSite}
+            onFetchMeta={(url) => api.fetchSiteMeta(url)}
+            onError={handleError}
+          />
 
-          {/* 导入数据对话框 */}
-          {openImport && (
-            <Dialog open={openImport} onClose={handleCloseImport} maxWidth='sm' fullWidth>
-              <DialogTitle>
-                导入数据
-                <IconButton
-                  aria-label='关闭'
-                  onClick={handleCloseImport}
-                  size='small'
-                  sx={{ position: 'absolute', right: 12, top: 12 }}
-                >
-                  <CloseIcon fontSize='small' />
-                </IconButton>
-              </DialogTitle>
-              <DialogContent>
-                <DialogContentText sx={{ mb: 2 }}>
-                  选择之前导出的 JSON 文件来恢复导航站数据。导入会合并现有数据，不会覆盖已有内容。
-                </DialogContentText>
-                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  <Button variant='outlined' component='label'>
-                    选择文件
-                    <input type='file' hidden accept='.json' onChange={handleFileSelect} />
-                  </Button>
-                  {importFile && (
-                    <Alert severity='info'>
-                      已选择文件: {importFile.name} ({(importFile.size / 1024).toFixed(1)} KB)
-                    </Alert>
-                  )}
-                  {importError && <Alert severity='error'>{importError}</Alert>}
-                </Box>
-              </DialogContent>
-              <DialogActions sx={{ px: 3, pb: 3 }}>
-                <Button onClick={handleCloseImport} variant='outlined'>
-                  取消
-                </Button>
-                <Button
-                  onClick={handleImportDataClick}
-                  variant='contained'
-                  color='primary'
-                  disabled={!importFile || importLoading}
-                >
-                  {importLoading ? '导入中...' : '开始导入'}
-                </Button>
-              </DialogActions>
-            </Dialog>
-          )}
+          <ImportDataDialog
+            open={openImport}
+            onClose={handleCloseImport}
+            onImport={handleImportData}
+            onSuccess={async (message) => {
+              setImportResultMessage(message);
+              setImportResultOpen(true);
+              await fetchConfigs();
+            }}
+            onError={handleError}
+          />
+
+          <ShortcutsDialog
+            open={openShortcuts}
+            isAuthenticated={isAuthenticated}
+            onClose={() => setOpenShortcuts(false)}
+          />
 
           {/* 全局居中搜索面板（⌘K / Ctrl+K / /） */}
           <SearchDialog

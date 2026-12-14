@@ -16,7 +16,8 @@ export const siteContextActions = (
   onEdit: () => void,
   onDelete: () => void,
   onMoveGroupRequest?: () => void,
-  onCopyUrl?: () => void
+  onCopyUrl?: () => void,
+  onCopyMarkdown?: () => void
 ): ContextMenuAction[] => {
   const actions: ContextMenuAction[] = [];
 
@@ -25,6 +26,15 @@ export const siteContextActions = (
       label: '复制链接',
       icon: <ContentCopyIcon fontSize='small' />,
       onClick: onCopyUrl,
+    });
+  }
+
+  if (onCopyMarkdown) {
+    actions.push({
+      label: '复制 Markdown',
+      icon: <ContentCopyIcon fontSize='small' />,
+      onClick: onCopyMarkdown,
+      dividerAfter: true,
     });
   }
 
