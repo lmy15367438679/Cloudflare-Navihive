@@ -1,10 +1,18 @@
 import { describe, it, expect } from 'vitest';
 import {
+  buildIconCandidates,
   extractDomain,
+  findDuplicateSites,
   getAvatarHue,
+  getCompactDisplayDomain,
   getDisplayDomain,
+  getEffectiveSiteUrl,
+  getEmojiIconText,
   getIconProxyUrl,
+  isEmojiIcon,
+  isSecureIconUrl,
   isSecureUrl,
+  normalizeUrlForDedup,
   sanitizeCSS,
 } from '../utils/url';
 
@@ -58,5 +66,69 @@ describe('url utilities', () => {
     expect(clean).not.toContain('@import');
     expect(clean).not.toContain('javascript:');
     expect(clean).toContain('https://cdn.example.com/bg.png');
+  });
+
+  it('recognizes emoji icons and treats them as secure without proxying', () => {
+    expect(isEmojiIcon('emoji:🤖')).toBe(true);
+    expect(isEmojiIcon('🤖')).toBe(true);
+    expect(isEmojiIcon('emoji:  ')).toBe(false);
+    expect(isEmojiIcon('https://example.com/icon.png')).toBe(false);
+    expect(isEmojiIcon('/favicon.svg')).toBe(false);
+    expect(getEmojiIconText('emoji:🚀')).toBe('🚀');
+    expect(isSecureIconUrl('emoji:🤖')).toBe(true);
+    expect(getIconProxyUrl('emoji:🤖')).toBe('');
+  });
+
+  it('builds deduplicated icon candidates and skips external APIs for local hosts', () => {
+    const publicCandidates = buildIconCandidates(
+      'https://custom.example.com/icon.png',
+      'https://github.com/openai'
+    );
+    expect(publicCandidates[0]).toBe('https://custom.example.com/icon.png');
+    expect(publicCandidates).toContain('https://icons.duckduckgo.com/ip3/github.com.ico');
+    expect(publicCandidates).toContain('https://github.com/favicon.ico');
+    expect(new Set(publicCandidates).size).toBe(publicCandidates.length);
+
+    expect(buildIconCandidates('emoji:🤖', 'https://github.com')).toEqual([]);
+    expect(buildIconCandidates('', 'http://192.168.1.10:8080')).toEqual([]);
+    expect(buildIconCandidates('', 'http://nas.local/app')).toEqual([]);
+  });
+
+  it('condenses UUID-like subdomains while keeping normal subdomains', () => {
+    expect(
+      getCompactDisplayDomain('https://01a03d98-4657-4abc-9def-1234567890ab.example.com')
+    ).toBe('example.com');
+    expect(getCompactDisplayDomain('https://developers.cloudflare.com')).toBe(
+      'developers.cloudflare.com'
+    );
+  });
+
+  it('normalizes URLs for deduplication and resolves LAN vs external URLs', () => {
+    expect(normalizeUrlForDedup('https://www.GitHub.com/user/')).toBe('github.com/user');
+    expect(normalizeUrlForDedup('http://github.com/user#readme')).toBe('github.com/user');
+
+    const dups = findDuplicateSites([
+      { id: 1, url: 'https://github.com/' },
+      { id: 2, url: 'http://www.github.com' },
+      { id: 3, url: 'https://cloudflare.com' },
+    ]);
+    expect(dups).toHaveLength(1);
+    expect(dups[0]?.sites.map((s) => s.id)).toEqual([1, 2]);
+
+    expect(
+      getEffectiveSiteUrl(
+        { url: 'https://nas.example.com', internal_url: 'http://192.168.1.10:5000' },
+        'internal'
+      )
+    ).toBe('http://192.168.1.10:5000');
+    expect(
+      getEffectiveSiteUrl(
+        { url: 'https://nas.example.com', internal_url: 'http://192.168.1.10:5000' },
+        'external'
+      )
+    ).toBe('https://nas.example.com');
+    expect(getEffectiveSiteUrl({ url: 'https://github.com', internal_url: '' }, 'internal')).toBe(
+      'https://github.com'
+    );
   });
 });

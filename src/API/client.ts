@@ -375,4 +375,23 @@ export class NavigationClient {
       body: JSON.stringify({ site_ids: siteIds, target_group_id: targetGroupId }),
     });
   }
+
+  // 批量删除站点
+  async batchDeleteSites(siteIds: number[]): Promise<{ success: boolean; deleted: number }> {
+    return this.request('sites/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ site_ids: siteIds }),
+    });
+  }
+
+  // 批量更新站点公开/私密状态
+  async batchUpdateSitesVisibility(
+    siteIds: number[],
+    isPublic: 0 | 1
+  ): Promise<{ success: boolean; updated: number }> {
+    return this.request('sites/batch-visibility', {
+      method: 'PUT',
+      body: JSON.stringify({ site_ids: siteIds, is_public: isPublic }),
+    });
+  }
 }

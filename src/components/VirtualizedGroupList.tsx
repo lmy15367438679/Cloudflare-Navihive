@@ -41,7 +41,7 @@ function VirtualizedGroupList({
   overscan = 3,
   gap = LIST_GAP,
   estimateGroupHeight = ESTIMATE_GROUP_HEIGHT,
-  headerOffset = 56, // TopBar 48 + 8 冗余
+  headerOffset = 76, // TopBar 64 + 12 冗余
 }: VirtualizedGroupListProps) {
   const rootRef = useRef<HTMLDivElement>(null);
 

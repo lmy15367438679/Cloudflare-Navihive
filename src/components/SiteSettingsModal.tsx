@@ -1,7 +1,13 @@
 // src/components/SiteSettingsModal.tsx
 import { useState } from 'react';
 import { Site, Group } from '../API/http';
-import { extractDomain, isSecureUrl, getIconProxyUrl } from '../utils/url';
+import {
+  extractDomain,
+  getEmojiIconText,
+  getIconProxyUrl,
+  isEmojiIcon,
+  isSecureIconUrl,
+} from '../utils/url';
 import ConfirmDialog from './ConfirmDialog';
 // Material UI 导入
 import {
@@ -33,6 +39,8 @@ import SaveIcon from '@mui/icons-material/Save';
 import CancelIcon from '@mui/icons-material/Cancel';
 import AutoFixHighIcon from '@mui/icons-material/AutoFixHigh';
 
+const QUICK_SITE_EMOJIS = ['🤖', '🌐', '🛠️', '📡', '💻', '📚', '🎬', '🔒', '⚡', '🚀'] as const;
+
 interface SiteSettingsModalProps {
   site: Site;
   onUpdate: (updatedSite: Site) => void;
@@ -54,6 +62,7 @@ export default function SiteSettingsModal({
   const [formData, setFormData] = useState({
     name: site.name,
     url: site.url,
+    internal_url: site.internal_url || '',
     icon: site.icon || '',
     description: site.description || '',
     notes: site.notes || '',
@@ -105,8 +114,8 @@ export default function SiteSettingsModal({
       }
     };
 
-    // 仅当输入看起来像有效的图片URL时才设置预览
-    if (value && isValidImageUrl(value)) {
+    // 仅当输入看起来像有效的图片URL时才设置预览（Emoji 在渲染区直接预览）
+    if (value && !isEmojiIcon(value) && isValidImageUrl(value)) {
       setIconPreview(getIconProxyUrl(value));
     } else {
       setIconPreview(null);
@@ -129,9 +138,9 @@ export default function SiteSettingsModal({
       return;
     }
 
-    // 验证图标 URL（如果提供）
-    if (formData.icon && !isSecureUrl(formData.icon) && !formData.icon.startsWith('/')) {
-      setValidationError('图标 URL 不安全，只允许 HTTPS 协议和公网地址');
+    // 验证图标 URL（如果提供，支持 HTTPS 公网地址、站内相对路径或 Emoji）
+    if (formData.icon && !isSecureIconUrl(formData.icon)) {
+      setValidationError('图标 URL 不安全，只允许 HTTPS 协议、公网地址或 Emoji 图标');
       return;
     }
 
@@ -142,6 +151,7 @@ export default function SiteSettingsModal({
     onUpdate({
       ...site,
       ...formData,
+      internal_url: formData.internal_url.trim(),
       group_id: Number(formData.group_id),
     });
 
@@ -218,13 +228,42 @@ export default function SiteSettingsModal({
                 type='url'
               />
 
+              {/* 内网 / 备用地址 */}
+              <TextField
+                id='internal_url'
+                name='internal_url'
+                label='内网 / 备用地址（可选）'
+                fullWidth
+                value={formData.internal_url || ''}
+                onChange={handleChange}
+                placeholder='http://192.168.1.10:8080'
+                helperText='配置后可在顶栏一键切换公网/内网访问'
+                variant='outlined'
+                size='small'
+                type='url'
+              />
+
               {/* 网站图标 */}
               <Box>
                 <Typography variant='body2' color='text.secondary' gutterBottom>
                   图标 URL
                 </Typography>
                 <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center' }}>
-                  {iconPreview ? (
+                  {isEmojiIcon(formData.icon) ? (
+                    <Avatar
+                      sx={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: 1.5,
+                        bgcolor: 'var(--color-card-hover)',
+                        border: '1px solid var(--color-border-strong)',
+                        fontSize: '20px',
+                      }}
+                      variant='rounded'
+                    >
+                      {getEmojiIconText(formData.icon)}
+                    </Avatar>
+                  ) : iconPreview ? (
                     <Avatar
                       src={iconPreview}
                       alt={formData.name || 'Icon Preview'}
@@ -258,7 +297,7 @@ export default function SiteSettingsModal({
                     fullWidth
                     value={formData.icon || ''}
                     onChange={handleIconChange}
-                    placeholder='https://example.com/icon.png'
+                    placeholder='https://example.com/icon.png 或 emoji:🤖'
                     variant='outlined'
                     size='small'
                     InputProps={{
@@ -294,6 +333,49 @@ export default function SiteSettingsModal({
                       ),
                     }}
                   />
+                </Box>
+                <Box
+                  sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap', mt: 1 }}
+                >
+                  <Typography variant='caption' color='text.secondary' sx={{ mr: 0.25 }}>
+                    快捷 Emoji：
+                  </Typography>
+                  {QUICK_SITE_EMOJIS.map((emoji) => {
+                    const selected =
+                      isEmojiIcon(formData.icon) && getEmojiIconText(formData.icon) === emoji;
+                    return (
+                      <Box
+                        key={emoji}
+                        component='button'
+                        type='button'
+                        onClick={() => {
+                          setFormData((prev) => ({
+                            ...prev,
+                            icon: selected ? '' : `emoji:${emoji}`,
+                          }));
+                          setIconPreview(null);
+                        }}
+                        aria-label={`使用 Emoji 图标 ${emoji}`}
+                        sx={{
+                          width: 28,
+                          height: 28,
+                          borderRadius: '6px',
+                          border: selected
+                            ? '1px solid var(--color-accent)'
+                            : '1px solid var(--color-border)',
+                          bgcolor: selected ? 'var(--color-accent-dim)' : 'var(--color-card)',
+                          cursor: 'pointer',
+                          fontSize: '15px',
+                          lineHeight: 1,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        {emoji}
+                      </Box>
+                    );
+                  })}
                 </Box>
               </Box>
 

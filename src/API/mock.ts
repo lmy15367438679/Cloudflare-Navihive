@@ -14,6 +14,7 @@ const mockGroups: Group[] = [
   {
     id: 1,
     name: '常用工具',
+    icon: '🛠️',
     order_num: 1,
     is_public: 1, // 公开分组
     created_at: '2024-01-01T00:00:00Z',
@@ -22,6 +23,7 @@ const mockGroups: Group[] = [
   {
     id: 2,
     name: '开发资源',
+    icon: '💻',
     order_num: 2,
     is_public: 1, // 公开分组
     created_at: '2024-01-01T20:00:00Z',
@@ -30,6 +32,7 @@ const mockGroups: Group[] = [
   {
     id: 3,
     name: '私密分组',
+    icon: '🔒',
     order_num: 3,
     is_public: 0, // 私密分组（仅管理员可见）
     created_at: '2024-01-01T40:00:00Z',
@@ -287,6 +290,7 @@ export class MockNavigationClient {
     await new Promise((resolve) => setTimeout(resolve, 200));
     const newGroup = {
       ...group,
+      icon: group.icon || '',
       id: Math.max(0, ...mockGroups.map((g) => g.id || 0)) + 1,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -354,6 +358,7 @@ export class MockNavigationClient {
     await new Promise((resolve) => setTimeout(resolve, 200));
     const newSite = {
       ...site,
+      internal_url: site.internal_url || '',
       id: Math.max(0, ...mockSites.map((s) => s.id || 0)) + 1,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -555,6 +560,38 @@ export class MockNavigationClient {
     return { success: true, moved };
   }
 
+  // 批量删除站点
+  async batchDeleteSites(siteIds: number[]): Promise<{ success: boolean; deleted: number }> {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const idSet = new Set(siteIds);
+    let deleted = 0;
+    for (let i = mockSites.length - 1; i >= 0; i--) {
+      const item = mockSites[i];
+      if (item?.id != null && idSet.has(item.id)) {
+        mockSites.splice(i, 1);
+        deleted++;
+      }
+    }
+    return { success: true, deleted };
+  }
+
+  // 批量更新站点公开/私密状态
+  async batchUpdateSitesVisibility(
+    siteIds: number[],
+    isPublic: 0 | 1
+  ): Promise<{ success: boolean; updated: number }> {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const idSet = new Set(siteIds);
+    let updated = 0;
+    for (const site of mockSites) {
+      if (site.id != null && idSet.has(site.id)) {
+        site.is_public = isPublic;
+        updated++;
+      }
+    }
+    return { success: true, updated };
+  }
+
   // 数据导入
   async importData(data: ExportData): Promise<ImportResult> {
     await new Promise((resolve) => setTimeout(resolve, 500));
@@ -596,6 +633,7 @@ export class MockNavigationClient {
           const newId = Math.max(0, ...mockGroups.map((g) => g.id || 0)) + 1;
           const newGroup = {
             ...importGroup,
+            icon: importGroup.icon || '',
             id: newId,
             created_at: new Date().toISOString(),
             updated_at: new Date().toISOString(),
@@ -634,6 +672,7 @@ export class MockNavigationClient {
             mockSites[existingSiteIndex] = {
               ...existingSite,
               name: importSite.name,
+              internal_url: importSite.internal_url || existingSite.internal_url || '',
               icon: importSite.icon,
               description: importSite.description,
               notes: importSite.notes,
@@ -646,6 +685,7 @@ export class MockNavigationClient {
           const newId = Math.max(0, ...mockSites.map((s) => s.id || 0)) + 1;
           const newSite = {
             ...importSite,
+            internal_url: importSite.internal_url || '',
             id: newId,
             group_id: newGroupId, // 使用新的分组ID
             created_at: new Date().toISOString(),

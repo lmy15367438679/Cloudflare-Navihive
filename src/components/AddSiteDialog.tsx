@@ -25,7 +25,9 @@ import CloseIcon from '@mui/icons-material/Close';
 import AutoFixHighIcon from '@mui/icons-material/AutoFixHigh';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import type { GroupWithSites, Site, SiteMetadata } from '../API/http';
-import { extractDomain } from '../utils/url';
+import { extractDomain, getEmojiIconText, isEmojiIcon } from '../utils/url';
+
+const QUICK_SITE_EMOJIS = ['🤖', '🌐', '🛠️', '📡', '💻', '📚', '🎬', '🔒', '⚡', '🚀'] as const;
 
 interface AddSiteDialogProps {
   open: boolean;
@@ -51,6 +53,7 @@ export default function AddSiteDialog({
   const [groupId, setGroupId] = useState<number>(0);
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
+  const [internalUrl, setInternalUrl] = useState('');
   const [icon, setIcon] = useState('');
   const [description, setDescription] = useState('');
   const [notes, setNotes] = useState('');
@@ -64,6 +67,7 @@ export default function AddSiteDialog({
       setGroupId(targetGid);
       setName('');
       setUrl('');
+      setInternalUrl('');
       setIcon('');
       setDescription('');
       setNotes('');
@@ -117,6 +121,7 @@ export default function AddSiteDialog({
         group_id: groupId,
         name: name.trim(),
         url: url.trim(),
+        internal_url: internalUrl.trim(),
         icon: icon.trim(),
         description: description.trim(),
         notes: notes.trim(),
@@ -195,6 +200,20 @@ export default function AddSiteDialog({
               }}
             />
 
+            <TextField
+              margin='dense'
+              id='site-internal-url'
+              name='internal_url'
+              label='内网 / 备用地址（可选）'
+              placeholder='http://192.168.1.10:8080'
+              helperText='配置后可在顶栏一键切换公网/内网访问'
+              type='url'
+              fullWidth
+              variant='outlined'
+              value={internalUrl}
+              onChange={(e) => setInternalUrl(e.target.value)}
+            />
+
             <Box sx={{ display: 'flex', gap: 2, flexDirection: { xs: 'column', sm: 'row' } }}>
               <Box sx={{ flex: 1 }}>
                 <TextField
@@ -235,8 +254,9 @@ export default function AddSiteDialog({
               margin='dense'
               id='site-icon'
               name='icon'
-              label='图标 URL'
-              type='url'
+              label='图标 URL 或 Emoji'
+              placeholder='https://example.com/icon.png 或 emoji:🤖'
+              type='text'
               fullWidth
               variant='outlined'
               value={icon}
@@ -271,6 +291,41 @@ export default function AddSiteDialog({
                 },
               }}
             />
+
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+              <Typography variant='caption' color='text.secondary' sx={{ mr: 0.25 }}>
+                快捷 Emoji：
+              </Typography>
+              {QUICK_SITE_EMOJIS.map((emoji) => {
+                const selected = isEmojiIcon(icon) && getEmojiIconText(icon) === emoji;
+                return (
+                  <Box
+                    key={emoji}
+                    component='button'
+                    type='button'
+                    onClick={() => setIcon(selected ? '' : `emoji:${emoji}`)}
+                    aria-label={`使用 Emoji 图标 ${emoji}`}
+                    sx={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: '6px',
+                      border: selected
+                        ? '1px solid var(--color-accent)'
+                        : '1px solid var(--color-border)',
+                      bgcolor: selected ? 'var(--color-accent-dim)' : 'var(--color-card)',
+                      cursor: 'pointer',
+                      fontSize: '15px',
+                      lineHeight: 1,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    {emoji}
+                  </Box>
+                );
+              })}
+            </Box>
 
             <TextField
               margin='dense'

@@ -42,6 +42,7 @@ export interface Env {
 export interface Group {
   id?: number;
   name: string;
+  icon?: string;
   order_num: number;
   is_public?: number; // 0 = 私密（仅管理员可见），1 = 公开（访客可见）
   created_at?: string;
@@ -53,6 +54,7 @@ export interface Site {
   group_id: number;
   name: string;
   url: string;
+  internal_url?: string;
   icon: string;
   description: string;
   notes: string;
@@ -144,7 +146,7 @@ export interface LoginResponse {
   message?: string;
 }
 
-const SCHEMA_VERSION = '2';
+const SCHEMA_VERSION = '3';
 // 虚拟 bcrypt 哈希，用于用户名不匹配时执行恒定开销校验，防止计时枚举用户名
 const DUMMY_BCRYPT_HASH = '$2a$10$CwTycUXWue0Thq9StjUM0uJ8d7E2b1m6L5F3f0S9y4p2w1c3k8e7W';
 
@@ -213,26 +215,28 @@ export class NavigationAPI {
       if (!alreadyInitialized) {
         // 首次建表
         await this.db.exec(
-          `CREATE TABLE IF NOT EXISTS groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, order_num INTEGER NOT NULL, is_public INTEGER DEFAULT 1, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);`
+          `CREATE TABLE IF NOT EXISTS groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, icon TEXT DEFAULT '', order_num INTEGER NOT NULL, is_public INTEGER DEFAULT 1, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);`
         );
         await this.db.exec(
-          `CREATE TABLE IF NOT EXISTS sites (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL, name TEXT NOT NULL, url TEXT NOT NULL, icon TEXT, description TEXT, notes TEXT, order_num INTEGER NOT NULL, is_public INTEGER DEFAULT 1, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE);`
+          `CREATE TABLE IF NOT EXISTS sites (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL, name TEXT NOT NULL, url TEXT NOT NULL, internal_url TEXT DEFAULT '', icon TEXT, description TEXT, notes TEXT, order_num INTEGER NOT NULL, is_public INTEGER DEFAULT 1, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE);`
         );
         await this.db.exec(
           `CREATE TABLE IF NOT EXISTS configs (key TEXT PRIMARY KEY, value TEXT NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);`
         );
         await this.setConfig('DB_INITIALIZED', 'true');
       } else {
-        // 旧库增量补齐 is_public 字段（仅在升级到 SCHEMA_VERSION 时执行一次）
-        try {
-          await this.db.exec('ALTER TABLE groups ADD COLUMN is_public INTEGER DEFAULT 1;');
-        } catch {
-          // 列已存在，忽略
-        }
-        try {
-          await this.db.exec('ALTER TABLE sites ADD COLUMN is_public INTEGER DEFAULT 1;');
-        } catch {
-          // 列已存在，忽略
+        // 旧库增量补齐 is_public / icon / internal_url 字段（仅在升级到 SCHEMA_VERSION 时执行一次）
+        for (const alterSql of [
+          'ALTER TABLE groups ADD COLUMN is_public INTEGER DEFAULT 1;',
+          'ALTER TABLE sites ADD COLUMN is_public INTEGER DEFAULT 1;',
+          "ALTER TABLE groups ADD COLUMN icon TEXT DEFAULT '';",
+          "ALTER TABLE sites ADD COLUMN internal_url TEXT DEFAULT '';",
+        ]) {
+          try {
+            await this.db.exec(alterSql);
+          } catch {
+            // 列已存在，忽略
+          }
         }
       }
 
@@ -459,28 +463,28 @@ export class NavigationAPI {
   async getGroups(): Promise<Group[]> {
     const result = await this.db
       .prepare(
-        'SELECT id, name, order_num, is_public, created_at, updated_at FROM groups ORDER BY order_num'
+        'SELECT id, name, icon, order_num, is_public, created_at, updated_at FROM groups ORDER BY order_num'
       )
       .all<Group>();
-    return result.results || [];
+    return (result.results || []).map((g) => ({ ...g, icon: g.icon || '' }));
   }
 
   async getGroup(id: number): Promise<Group | null> {
     const result = await this.db
       .prepare(
-        'SELECT id, name, order_num, is_public, created_at, updated_at FROM groups WHERE id = ?'
+        'SELECT id, name, icon, order_num, is_public, created_at, updated_at FROM groups WHERE id = ?'
       )
       .bind(id)
       .first<Group>();
-    return result;
+    return result ? { ...result, icon: result.icon || '' } : null;
   }
 
   async createGroup(group: Group): Promise<Group> {
     const result = await this.db
       .prepare(
-        'INSERT INTO groups (name, order_num, is_public) VALUES (?, ?, ?) RETURNING id, name, order_num, is_public, created_at, updated_at'
+        'INSERT INTO groups (name, icon, order_num, is_public) VALUES (?, ?, ?, ?) RETURNING id, name, icon, order_num, is_public, created_at, updated_at'
       )
-      .bind(group.name, group.order_num, group.is_public ?? 1)
+      .bind(group.name, group.icon || '', group.order_num, group.is_public ?? 1)
       .all<Group>();
     if (!result.results || result.results.length === 0) {
       throw new Error('创建分组失败');
@@ -489,12 +493,12 @@ export class NavigationAPI {
     if (!createdGroup) {
       throw new Error('创建分组失败');
     }
-    return createdGroup;
+    return { ...createdGroup, icon: createdGroup.icon || '' };
   }
 
   async updateGroup(id: number, group: Partial<Group>): Promise<Group | null> {
     // 字段白名单
-    const ALLOWED_FIELDS = ['name', 'order_num', 'is_public'] as const;
+    const ALLOWED_FIELDS = ['name', 'icon', 'order_num', 'is_public'] as const;
     type AllowedField = (typeof ALLOWED_FIELDS)[number];
 
     const updates: string[] = ['updated_at = CURRENT_TIMESTAMP'];
@@ -518,7 +522,7 @@ export class NavigationAPI {
     // 构建安全的参数化查询
     const query = `UPDATE groups SET ${updates.join(
       ', '
-    )} WHERE id = ? RETURNING id, name, order_num, is_public, created_at, updated_at`;
+    )} WHERE id = ? RETURNING id, name, icon, order_num, is_public, created_at, updated_at`;
     params.push(id);
 
     const result = await this.db
@@ -530,7 +534,7 @@ export class NavigationAPI {
       return null;
     }
     const updatedGroup = result.results[0];
-    return updatedGroup || null;
+    return updatedGroup ? { ...updatedGroup, icon: updatedGroup.icon || '' } : null;
   }
 
   async deleteGroup(id: number): Promise<boolean> {
@@ -541,7 +545,7 @@ export class NavigationAPI {
   // 网站相关 API
   async getSites(groupId?: number): Promise<Site[]> {
     let query =
-      'SELECT id, group_id, name, url, icon, description, notes, order_num, is_public, created_at, updated_at FROM sites';
+      'SELECT id, group_id, name, url, internal_url, icon, description, notes, order_num, is_public, created_at, updated_at FROM sites';
     const params: (string | number)[] = [];
 
     if (groupId !== undefined) {
@@ -555,7 +559,7 @@ export class NavigationAPI {
       .prepare(query)
       .bind(...params)
       .all<Site>();
-    return result.results || [];
+    return (result.results || []).map((s) => ({ ...s, internal_url: s.internal_url || '' }));
   }
 
   /**
@@ -573,6 +577,7 @@ export class NavigationAPI {
       SELECT
         g.id as group_id,
         g.name as group_name,
+        g.icon as group_icon,
         g.order_num as group_order,
         g.is_public as group_is_public,
         g.created_at as group_created_at,
@@ -580,6 +585,7 @@ export class NavigationAPI {
         s.id as site_id,
         s.name as site_name,
         s.url as site_url,
+        s.internal_url as site_internal_url,
         s.icon as site_icon,
         s.description as site_description,
         s.notes as site_notes,
@@ -596,6 +602,7 @@ export class NavigationAPI {
     const result = await this.db.prepare(query).all<{
       group_id: number;
       group_name: string;
+      group_icon: string | null;
       group_order: number;
       group_is_public?: number;
       group_created_at: string;
@@ -603,6 +610,7 @@ export class NavigationAPI {
       site_id: number | null;
       site_name: string | null;
       site_url: string | null;
+      site_internal_url: string | null;
       site_icon: string | null;
       site_description: string | null;
       site_notes: string | null;
@@ -621,6 +629,7 @@ export class NavigationAPI {
         groupsMap.set(row.group_id, {
           id: row.group_id,
           name: row.group_name,
+          icon: row.group_icon || '',
           order_num: row.group_order,
           is_public: row.group_is_public,
           created_at: row.group_created_at,
@@ -637,6 +646,7 @@ export class NavigationAPI {
           group_id: row.group_id,
           name: row.site_name!,
           url: row.site_url!,
+          internal_url: row.site_internal_url || '',
           icon: row.site_icon || '',
           description: row.site_description || '',
           notes: row.site_notes || '',
@@ -654,26 +664,27 @@ export class NavigationAPI {
   async getSite(id: number): Promise<Site | null> {
     const result = await this.db
       .prepare(
-        'SELECT id, group_id, name, url, icon, description, notes, order_num, is_public, created_at, updated_at FROM sites WHERE id = ?'
+        'SELECT id, group_id, name, url, internal_url, icon, description, notes, order_num, is_public, created_at, updated_at FROM sites WHERE id = ?'
       )
       .bind(id)
       .first<Site>();
-    return result;
+    return result ? { ...result, internal_url: result.internal_url || '' } : null;
   }
 
   async createSite(site: Site): Promise<Site> {
     const result = await this.db
       .prepare(
         `
-      INSERT INTO sites (group_id, name, url, icon, description, notes, order_num, is_public)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      RETURNING id, group_id, name, url, icon, description, notes, order_num, is_public, created_at, updated_at
+      INSERT INTO sites (group_id, name, url, internal_url, icon, description, notes, order_num, is_public)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      RETURNING id, group_id, name, url, internal_url, icon, description, notes, order_num, is_public, created_at, updated_at
     `
       )
       .bind(
         site.group_id,
         site.name,
         site.url,
+        site.internal_url || '',
         site.icon || '',
         site.description || '',
         site.notes || '',
@@ -689,7 +700,7 @@ export class NavigationAPI {
     if (!createdSite) {
       throw new Error('创建站点失败');
     }
-    return createdSite;
+    return { ...createdSite, internal_url: createdSite.internal_url || '' };
   }
 
   async updateSite(id: number, site: Partial<Site>): Promise<Site | null> {
@@ -698,6 +709,7 @@ export class NavigationAPI {
       'group_id',
       'name',
       'url',
+      'internal_url',
       'icon',
       'description',
       'notes',
@@ -727,7 +739,7 @@ export class NavigationAPI {
     // 构建安全的参数化查询
     const query = `UPDATE sites SET ${updates.join(
       ', '
-    )} WHERE id = ? RETURNING id, group_id, name, url, icon, description, notes, order_num, is_public, created_at, updated_at`;
+    )} WHERE id = ? RETURNING id, group_id, name, url, internal_url, icon, description, notes, order_num, is_public, created_at, updated_at`;
     params.push(id);
 
     const result = await this.db
@@ -739,7 +751,7 @@ export class NavigationAPI {
       return null;
     }
     const updatedSite = result.results[0];
-    return updatedSite || null;
+    return updatedSite ? { ...updatedSite, internal_url: updatedSite.internal_url || '' } : null;
   }
 
   async deleteSite(id: number): Promise<boolean> {
@@ -916,9 +928,9 @@ export class NavigationAPI {
         const createGroupStmts = groupsToCreate.map((group) =>
           this.db
             .prepare(
-              'INSERT INTO groups (name, order_num, is_public) VALUES (?, ?, ?) RETURNING id, name, order_num, is_public, created_at, updated_at'
+              'INSERT INTO groups (name, icon, order_num, is_public) VALUES (?, ?, ?, ?) RETURNING id, name, icon, order_num, is_public, created_at, updated_at'
             )
-            .bind(group.name, group.order_num, group.is_public ?? 1)
+            .bind(group.name, group.icon || '', group.order_num, group.is_public ?? 1)
         );
         const createdResults = await this.db.batch<Group>(createGroupStmts);
         createdResults.forEach((res, idx) => {
@@ -956,10 +968,11 @@ export class NavigationAPI {
           writeStatements.push(
             this.db
               .prepare(
-                'UPDATE sites SET name = ?, icon = ?, description = ?, notes = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
+                'UPDATE sites SET name = ?, internal_url = ?, icon = ?, description = ?, notes = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
               )
               .bind(
                 site.name,
+                site.internal_url || existingSite.internal_url || '',
                 site.icon || '',
                 site.description || '',
                 site.notes || '',
@@ -971,13 +984,14 @@ export class NavigationAPI {
           writeStatements.push(
             this.db
               .prepare(
-                `INSERT INTO sites (group_id, name, url, icon, description, notes, order_num, is_public)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+                `INSERT INTO sites (group_id, name, url, internal_url, icon, description, notes, order_num, is_public)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
               )
               .bind(
                 newGroupId,
                 site.name,
                 site.url,
+                site.internal_url || '',
                 site.icon || '',
                 site.description || '',
                 site.notes || '',
@@ -1032,38 +1046,88 @@ export class NavigationAPI {
   async getGroupByName(name: string): Promise<Group | null> {
     const result = await this.db
       .prepare(
-        'SELECT id, name, order_num, is_public, created_at, updated_at FROM groups WHERE name = ?'
+        'SELECT id, name, icon, order_num, is_public, created_at, updated_at FROM groups WHERE name = ?'
       )
       .bind(name)
       .first<Group>();
-    return result;
+    return result ? { ...result, icon: result.icon || '' } : null;
   }
 
   // 查询特定分组下是否已存在指定URL的站点
   async getSiteByGroupIdAndUrl(groupId: number, url: string): Promise<Site | null> {
     const result = await this.db
       .prepare(
-        'SELECT id, group_id, name, url, icon, description, notes, order_num, is_public, created_at, updated_at FROM sites WHERE group_id = ? AND url = ?'
+        'SELECT id, group_id, name, url, internal_url, icon, description, notes, order_num, is_public, created_at, updated_at FROM sites WHERE group_id = ? AND url = ?'
       )
       .bind(groupId, url)
       .first<Site>();
-    return result;
+    return result ? { ...result, internal_url: result.internal_url || '' } : null;
   }
 
   // 批量移动站点到其他分组
   async batchMoveSites(siteIds: number[], targetGroupId: number): Promise<number> {
     try {
-      const result = await this.db
-        .prepare(
-          'UPDATE sites SET group_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id IN (' +
-            siteIds.map(() => '?').join(',') +
-            ')'
-        )
-        .bind(targetGroupId, ...siteIds)
-        .run();
-      return result.success ? siteIds.length : 0;
+      let moved = 0;
+      const CHUNK_SIZE = 50;
+      for (let i = 0; i < siteIds.length; i += CHUNK_SIZE) {
+        const chunk = siteIds.slice(i, i + CHUNK_SIZE);
+        const result = await this.db
+          .prepare(
+            'UPDATE sites SET group_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id IN (' +
+              chunk.map(() => '?').join(',') +
+              ')'
+          )
+          .bind(targetGroupId, ...chunk)
+          .run();
+        if (result.success) moved += chunk.length;
+      }
+      return moved;
     } catch (error) {
       console.error('批量移动站点失败:', error);
+      return 0;
+    }
+  }
+
+  // 批量删除站点（分批处理，避免 SQLite 参数数量超限）
+  async batchDeleteSites(siteIds: number[]): Promise<number> {
+    try {
+      let deleted = 0;
+      const CHUNK_SIZE = 50;
+      for (let i = 0; i < siteIds.length; i += CHUNK_SIZE) {
+        const chunk = siteIds.slice(i, i + CHUNK_SIZE);
+        const result = await this.db
+          .prepare('DELETE FROM sites WHERE id IN (' + chunk.map(() => '?').join(',') + ')')
+          .bind(...chunk)
+          .run();
+        if (result.success) deleted += chunk.length;
+      }
+      return deleted;
+    } catch (error) {
+      console.error('批量删除站点失败:', error);
+      return 0;
+    }
+  }
+
+  // 批量更新站点公开/私密状态
+  async batchUpdateSitesVisibility(siteIds: number[], isPublic: 0 | 1): Promise<number> {
+    try {
+      let updated = 0;
+      const CHUNK_SIZE = 50;
+      for (let i = 0; i < siteIds.length; i += CHUNK_SIZE) {
+        const chunk = siteIds.slice(i, i + CHUNK_SIZE);
+        const result = await this.db
+          .prepare(
+            'UPDATE sites SET is_public = ?, updated_at = CURRENT_TIMESTAMP WHERE id IN (' +
+              chunk.map(() => '?').join(',') +
+              ')'
+          )
+          .bind(isPublic, ...chunk)
+          .run();
+        if (result.success) updated += chunk.length;
+      }
+      return updated;
+    } catch (error) {
+      console.error('批量更新站点可见性失败:', error);
       return 0;
     }
   }

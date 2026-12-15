@@ -50,7 +50,9 @@ interface GroupCardProps {
   group: GroupWithSites;
   sortMode: 'None' | 'SiteSort';
   currentSortingGroupId: number | null;
-  viewMode?: 'readonly' | 'edit'; // 访问模式
+  viewMode?: 'readonly' | 'edit'; // 布局管理模式（编辑分组/拖拽排序）
+  /** 管理员权限标记（浏览态下仍可单卡管理及查看私密标） */
+  canManage?: boolean;
   /** 选中分组自动展开信号（id 命中时展开该分组） */
   expandSignal?: { id: number; n: number } | null;
   /** 全局一键全部折叠/展开信号 */
@@ -77,6 +79,8 @@ interface GroupCardProps {
   onCopyUrl?: (value: string, label?: string) => void;
   /** 访问站点回调（更新最近访问列表） */
   onSiteVisit?: (siteId: number) => void;
+  /** 网络访问模式（外网 / 内网） */
+  networkMode?: 'external' | 'internal';
 }
 
 const GroupCard = memo(function GroupCard({
@@ -84,6 +88,7 @@ const GroupCard = memo(function GroupCard({
   sortMode,
   currentSortingGroupId,
   viewMode = 'edit', // 默认为编辑模式
+  canManage: canManageProp,
   expandSignal,
   collapseAllSignal,
   onUpdate,
@@ -102,6 +107,7 @@ const GroupCard = memo(function GroupCard({
   onToggleFavorite,
   onCopyUrl,
   onSiteVisit,
+  networkMode = 'external',
 }: GroupCardProps) {
   const groupSortableId = `group-${group.id}`;
   const {
@@ -116,6 +122,8 @@ const GroupCard = memo(function GroupCard({
     disabled: !enableGroupDrag || isGroupOrderUpdating,
   });
 
+  const canManage = canManageProp ?? viewMode === 'edit';
+  const [isExternalSiteDropTarget, setIsExternalSiteDropTarget] = useState(false);
   // 添加本地状态来管理站点排序
   const [sites, setSites] = useState<Site[]>(group.sites);
   useEffect(() => {
@@ -300,6 +308,7 @@ const GroupCard = memo(function GroupCard({
                       onDelete={onDelete}
                       isEditMode={true}
                       viewMode={viewMode}
+                      canManage={canManage}
                       index={idx}
                       iconApi={configs?.['site.iconApi']} // 传入iconApi配置
                       groups={groups}
@@ -310,6 +319,7 @@ const GroupCard = memo(function GroupCard({
                       onSiteVisit={onSiteVisit}
                       lazyLoadImages={configs?.['site.lazyLoadImages'] === 'true'} // 懒加载开关（性能优化）
                       imageCache={configs?.['site.imageCache'] === 'true'} // 图标本地缓存开关（性能优化）
+                      networkMode={networkMode}
                     />
                   </Box>
                 ))}
@@ -352,6 +362,7 @@ const GroupCard = memo(function GroupCard({
               onDelete={onDelete}
               isEditMode={false}
               viewMode={viewMode}
+              canManage={canManage}
               iconApi={configs?.['site.iconApi']} // 传入iconApi配置
               groups={groups}
               onMoveGroup={onMoveGroup}
@@ -361,6 +372,7 @@ const GroupCard = memo(function GroupCard({
               onSiteVisit={onSiteVisit}
               lazyLoadImages={configs?.['site.lazyLoadImages'] === 'true'} // 懒加载开关（性能优化）
               imageCache={configs?.['site.imageCache'] === 'true'} // 图标本地缓存开关（性能优化）
+              networkMode={networkMode}
             />
           </Box>
         ))}
@@ -400,11 +412,38 @@ const GroupCard = memo(function GroupCard({
     setSnackbarOpen(false);
   };
 
+  const canAcceptExternalDrop = Boolean(
+    canManage && sortMode === 'None' && onMoveGroup && group.id
+  );
+
   return (
     <Paper
       ref={setGroupNodeRef}
       elevation={0}
       onContextMenu={handleContextMenu}
+      onDragOver={(e) => {
+        if (!canAcceptExternalDrop) return;
+        if (e.dataTransfer.types.includes('application/x-navihive-site-id')) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          if (!isExternalSiteDropTarget) setIsExternalSiteDropTarget(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          setIsExternalSiteDropTarget(false);
+        }
+      }}
+      onDrop={(e) => {
+        setIsExternalSiteDropTarget(false);
+        if (!canAcceptExternalDrop || !onMoveGroup || !group.id) return;
+        const raw = e.dataTransfer.getData('application/x-navihive-site-id');
+        const siteId = Number.parseInt(raw, 10);
+        if (!Number.isSafeInteger(siteId) || siteId <= 0) return;
+        if (group.sites.some((s) => s.id === siteId)) return;
+        e.preventDefault();
+        onMoveGroup(siteId, group.id);
+      }}
       className='group-card'
       data-group-dragging={isGroupDragging ? 'true' : undefined}
       style={{
@@ -414,10 +453,10 @@ const GroupCard = memo(function GroupCard({
         position: 'relative',
       }}
       sx={{
-        borderRadius: 0,
-        p: 0,
-        border: 'none',
-        bgcolor: 'transparent',
+        borderRadius: isExternalSiteDropTarget ? 'var(--radius-lg)' : 0,
+        p: isExternalSiteDropTarget ? 1 : 0,
+        border: isExternalSiteDropTarget ? '2px dashed var(--color-accent)' : 'none',
+        bgcolor: isExternalSiteDropTarget ? 'var(--color-accent-dim)' : 'transparent',
         boxShadow: isGroupDragging ? 'var(--shadow-md)' : 'none',
         transition: isGroupDragging
           ? 'none'
@@ -535,10 +574,17 @@ const GroupCard = memo(function GroupCard({
               gap: 0.75,
             }}
           >
+            {group.icon && (
+              <Box component='span' sx={{ fontSize: '1.05em', lineHeight: 1 }} aria-hidden='true'>
+                {group.icon}
+              </Box>
+            )}
             <span>{group.name}</span>
-            {viewMode === 'edit' && group.is_public === 0 && (
+            {canManage && group.is_public === 0 && (
               <Tooltip title='私密分组（仅管理员可见）'>
-                <LockOutlinedIcon sx={{ fontSize: 15, color: 'var(--text-tertiary)' }} />
+                <LockOutlinedIcon
+                  sx={{ fontSize: 13, opacity: 0.6, color: 'var(--text-tertiary)' }}
+                />
               </Tooltip>
             )}
             <Typography

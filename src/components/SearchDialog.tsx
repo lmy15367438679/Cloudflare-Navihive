@@ -41,7 +41,15 @@ import {
 } from '../config/searchEngines';
 import type { Group, Site } from '../API/http';
 import { recordRecentSite } from '../utils/recent';
-import { getAvatarHue, getDisplayDomain, getIconProxyUrl } from '../utils/url';
+import {
+  buildIconCandidates,
+  getAvatarHue,
+  getDisplayDomain,
+  getEffectiveSiteUrl,
+  getEmojiIconText,
+  getIconProxyUrl,
+  isEmojiIcon,
+} from '../utils/url';
 
 interface SearchDialogProps {
   open: boolean;
@@ -50,6 +58,7 @@ interface SearchDialogProps {
   sites: Site[];
   recentSiteIds?: number[];
   favoriteIds?: Set<number>;
+  networkMode?: 'external' | 'internal';
   onInternalResultClick?: (result: SearchResultItem) => void;
   onSiteVisit?: (siteId: number) => void;
 }
@@ -130,7 +139,29 @@ function ResultBadge({
     );
   }
 
-  const iconHref = icon ? getIconProxyUrl(icon) : '';
+  if (isEmojiIcon(icon)) {
+    return (
+      <Box
+        sx={{
+          width: 30,
+          height: 30,
+          borderRadius: '8px',
+          bgcolor: 'rgba(255, 255, 255, 0.06)',
+          border: '1px solid var(--color-border)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontSize: '16px',
+          lineHeight: 1,
+        }}
+      >
+        {getEmojiIconText(icon!)}
+      </Box>
+    );
+  }
+
+  const rawCandidate = icon || (url ? buildIconCandidates(icon, url)[0] : '') || '';
+  const iconHref = rawCandidate ? getIconProxyUrl(rawCandidate) : '';
   if (iconHref && !imgFailed) {
     return (
       <Box
@@ -176,6 +207,7 @@ export default function SearchDialog({
   sites,
   recentSiteIds = [],
   favoriteIds,
+  networkMode = 'external',
   onInternalResultClick,
   onSiteVisit,
 }: SearchDialogProps) {
@@ -217,13 +249,17 @@ export default function SearchDialog({
     return map;
   }, [groups]);
 
+  const siteById = useMemo(() => {
+    const map = new Map<number, Site>();
+    for (const s of sites) {
+      if (s.id !== undefined) map.set(s.id, s);
+    }
+    return map;
+  }, [sites]);
+
   // 空输入快捷列表：优先展示「最近访问」，再补充「我的收藏」（去重）
   const quickEntries = useMemo<QuickEntry[]>(() => {
     if (mode !== 'internal' || query.trim()) return [];
-    const siteById = new Map<number, Site>();
-    for (const s of sites) {
-      if (s.id !== undefined) siteById.set(s.id, s);
-    }
     const entries: QuickEntry[] = [];
     const seen = new Set<number>();
 
@@ -239,7 +275,7 @@ export default function SearchDialog({
           groupId: s.group_id,
           groupName: groupNameMap.get(s.group_id) || '未知分组',
           name: s.name,
-          url: s.url,
+          url: getEffectiveSiteUrl(s, networkMode),
           icon: s.icon,
           description: s.description,
           notes: s.notes,
@@ -262,7 +298,8 @@ export default function SearchDialog({
             groupId: s.group_id,
             groupName: groupNameMap.get(s.group_id) || '未知分组',
             name: s.name,
-            url: s.url,
+            url: getEffectiveSiteUrl(s, networkMode),
+            icon: s.icon,
             description: s.description,
             notes: s.notes,
             matchedFields: [],
@@ -272,12 +309,16 @@ export default function SearchDialog({
     }
 
     return entries;
-  }, [mode, query, sites, recentSiteIds, favoriteIds, groupNameMap]);
+  }, [mode, query, siteById, recentSiteIds, favoriteIds, groupNameMap, networkMode]);
 
   const results = useMemo<SearchResultItem[]>(() => {
     if (mode !== 'internal' || !query.trim()) return [];
-    return searchInternal(query, groups, sites, 50);
-  }, [mode, query, groups, sites]);
+    return searchInternal(query, groups, sites, 50).map((item) => {
+      if (item.type !== 'site') return item;
+      const matched = siteById.get(item.id);
+      return matched ? { ...item, url: getEffectiveSiteUrl(matched, networkMode) } : item;
+    });
+  }, [mode, query, groups, sites, siteById, networkMode]);
 
   const trimmedQuery = query.trim();
   const isFallbackExternal = mode === 'internal' && Boolean(trimmedQuery) && results.length === 0;

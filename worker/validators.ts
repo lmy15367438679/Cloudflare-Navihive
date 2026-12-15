@@ -13,6 +13,7 @@ export interface LoginInput {
 
 export interface GroupInput {
   name?: string;
+  icon?: string;
   order_num?: number;
   is_public?: number;
 }
@@ -21,6 +22,7 @@ export interface SiteInput {
   group_id?: number;
   name?: string;
   url?: string;
+  internal_url?: string;
   icon?: string;
   description?: string;
   notes?: string;
@@ -108,6 +110,10 @@ export function validateGroup(data: GroupInput): {
     sanitizedData.name = data.name.trim().slice(0, 100);
   }
 
+  if (data.icon !== undefined) {
+    sanitizedData.icon = typeof data.icon === 'string' ? data.icon.trim().slice(0, 16) : '';
+  }
+
   if (data.order_num === undefined || typeof data.order_num !== 'number') {
     errors.push('排序号必须是数字');
   } else {
@@ -162,15 +168,39 @@ export function validateSite(data: SiteInput): {
     }
   }
 
+  if (data.internal_url !== undefined) {
+    if (typeof data.internal_url !== 'string') {
+      errors.push('内网/备用URL必须是字符串');
+    } else if (data.internal_url.trim()) {
+      const normalizedInternal = normalizeExternalUrl(data.internal_url, false);
+      if (normalizedInternal) {
+        sanitizedData.internal_url = normalizedInternal;
+      } else {
+        errors.push('无效的内网/备用URL格式');
+      }
+    } else {
+      sanitizedData.internal_url = '';
+    }
+  }
+
   if (data.icon !== undefined) {
     if (typeof data.icon !== 'string') {
       errors.push('图标URL必须是字符串');
     } else if (data.icon.trim()) {
-      const normalizedIcon = normalizeExternalUrl(data.icon, true);
-      if (normalizedIcon) {
-        sanitizedData.icon = normalizedIcon;
+      const trimmedIcon = data.icon.trim();
+      if (trimmedIcon.startsWith('emoji:')) {
+        if (trimmedIcon.length > 6 && trimmedIcon.length <= 24) {
+          sanitizedData.icon = trimmedIcon;
+        } else {
+          errors.push('Emoji 图标长度需在 1-18 字符之间');
+        }
       } else {
-        errors.push('无效的图标URL格式');
+        const normalizedIcon = normalizeExternalUrl(data.icon, true);
+        if (normalizedIcon) {
+          sanitizedData.icon = normalizedIcon;
+        } else {
+          errors.push('无效的图标URL格式');
+        }
       }
     } else {
       sanitizedData.icon = '';
@@ -184,6 +214,10 @@ export function validateSite(data: SiteInput): {
 
   if (data.notes !== undefined) {
     sanitizedData.notes = typeof data.notes === 'string' ? data.notes.trim().slice(0, 1000) : '';
+  }
+
+  if (data.icon !== undefined) {
+    sanitizedData.icon = typeof data.icon === 'string' ? data.icon.trim().slice(0, 16) : '';
   }
 
   if (data.order_num === undefined || typeof data.order_num !== 'number') {

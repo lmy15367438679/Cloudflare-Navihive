@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { SimpleRateLimiter, isBlockedHost } from '../../worker/security';
+import { detectImageContentType } from '../../worker/utils';
 import {
   normalizeExternalUrl,
   parsePositiveIntId,
@@ -88,5 +89,81 @@ describe('worker validators', () => {
       configs: {},
     });
     expect(goodExport.valid).toBe(true);
+
+    const emojiSite = validateSite({
+      group_id: 1,
+      name: 'AI Bot',
+      url: 'https://example.com',
+      icon: 'emoji:🤖',
+      order_num: 0,
+    });
+    expect(emojiSite.valid).toBe(true);
+    expect(emojiSite.sanitizedData?.icon).toBe('emoji:🤖');
+
+    const groupWithIcon = validateGroup({
+      name: 'AI 工具',
+      icon: '  🤖  ',
+      order_num: 0,
+    });
+    expect(groupWithIcon.valid).toBe(true);
+    expect(groupWithIcon.sanitizedData?.icon).toBe('🤖');
+
+    const groupLongIcon = validateGroup({
+      name: 'Long',
+      icon: '12345678901234567890',
+      order_num: 0,
+    });
+    expect(groupLongIcon.valid).toBe(true);
+    expect(groupLongIcon.sanitizedData?.icon?.length).toBe(16);
+
+    const lanSite = validateSite({
+      group_id: 1,
+      name: 'NAS',
+      url: 'https://nas.example.com',
+      internal_url: 'http://192.168.1.10:8080',
+      order_num: 0,
+    });
+    expect(lanSite.valid).toBe(true);
+    expect(lanSite.sanitizedData?.internal_url).toBe('http://192.168.1.10:8080');
+
+    const badInternalSite = validateSite({
+      group_id: 1,
+      name: 'Bad',
+      url: 'https://example.com',
+      internal_url: 'javascript:alert(1)',
+      order_num: 0,
+    });
+    expect(badInternalSite.valid).toBe(false);
+  });
+
+  it('detects image content types by magic bytes when upstream sends octet-stream', () => {
+    expect(
+      detectImageContentType('application/octet-stream', new Uint8Array([0x89, 0x50, 0x4e, 0x47]))
+    ).toBe('image/png');
+    expect(
+      detectImageContentType('application/octet-stream', new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))
+    ).toBe('image/jpeg');
+    expect(
+      detectImageContentType('application/octet-stream', new Uint8Array([0x47, 0x49, 0x46, 0x38]))
+    ).toBe('image/gif');
+    expect(
+      detectImageContentType(
+        'application/octet-stream',
+        new TextEncoder().encode('RIFF\x00\x00\x00\x00WEBP')
+      )
+    ).toBe('image/webp');
+    expect(
+      detectImageContentType('application/octet-stream', new Uint8Array([0x00, 0x00, 0x01, 0x00]))
+    ).toBe('image/x-icon');
+    expect(
+      detectImageContentType(
+        'text/plain',
+        new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>')
+      )
+    ).toBe('image/svg+xml');
+    expect(detectImageContentType('image/png', new Uint8Array([]))).toBeNull();
+    expect(
+      detectImageContentType('text/html', new TextEncoder().encode('<html><body>404</body></html>'))
+    ).toBeNull();
   });
 });

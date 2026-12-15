@@ -147,61 +147,46 @@ button {
 }
 
 /* ===== 内置毛玻璃拟态（个性化设置 → 动态效果 → 毛玻璃效果） =====
-   说明：对应 configs 的 `site.glassEffect`（默认开启）。开启后 <html> 挂载 `glass` 类，
-   通过把颜色令牌换成半透明值 + 对卡片/面板叠加 backdrop-filter 实现玻璃质感，
-   无需再在「自定义 CSS」里手写透明卡片样式。
-   性能：backdrop-filter 会让 Chrome 每帧重采样模糊区域背后的像素，书签较多时
-   滚动可能掉帧；如需极致滚动流畅，可在设置中关闭本效果（不影响其它功能）。 */
+   说明：对应 configs 的 `site.glassEffect`。开启后 <html> 挂载 `glass` 类，
+   使用 color-mix 基于当前主题预设的语义色板动态混合透明度，
+   确保 5 套主题色板在毛玻璃模式下色温完全一致、不互相打架。 */
 
-/* 玻璃底：与暖墨色 (#181816) / 暖纸白 (#FBF9F5) 设计令牌保持色温统一 */
-.glass.dark {
-  --color-surface: rgba(31, 31, 28, 0.84);
-  --color-card: rgba(36, 36, 32, 0.78);
-  --color-card-hover: rgba(46, 45, 40, 0.88);
-  --color-elevated: rgba(41, 40, 36, 0.92);
-  --color-border: rgba(224, 216, 202, 0.16);
-  --color-border-strong: rgba(224, 216, 202, 0.3);
-  --text-primary: #f7f4ee;
-  --text-secondary: rgba(243, 239, 231, 0.84);
-  --text-tertiary: rgba(243, 239, 231, 0.6);
-}
-
-.glass.light {
-  --color-surface: rgba(246, 243, 237, 0.86);
-  --color-card: rgba(251, 249, 245, 0.8);
-  --color-card-hover: rgba(255, 254, 251, 0.94);
-  --color-elevated: rgba(255, 254, 251, 0.94);
-  --color-border: rgba(55, 49, 40, 0.12);
-  --color-border-strong: rgba(55, 49, 40, 0.22);
-}
-
-/* 玻璃模糊：作用于浮层与导航站点卡片，排除透明 .group-card 容器避免整组大面积重采样 */
 .glass .MuiPaper-root:not(.group-card),
-.glass .MuiCard-root,
+.glass .MuiCard-root {
+  background-color: color-mix(in srgb, var(--color-card) 78%, transparent);
+  border-color: color-mix(in srgb, var(--color-border-strong) 78%, transparent);
+  -webkit-backdrop-filter: saturate(140%) blur(14px);
+  backdrop-filter: saturate(140%) blur(14px);
+}
+
 .glass .site-card {
-  -webkit-backdrop-filter: saturate(120%) blur(10px);
-  backdrop-filter: saturate(120%) blur(10px);
+  background-color: color-mix(in srgb, var(--color-card) 72%, transparent);
+  border-color: color-mix(in srgb, var(--color-border-strong) 78%, transparent);
+  -webkit-backdrop-filter: saturate(140%) blur(14px);
+  backdrop-filter: saturate(140%) blur(14px);
 }
 
-.glass.dark .MuiPaper-root:not(.group-card),
-.glass.dark .MuiCard-root,
-.glass.dark .site-card {
-  background-color: var(--color-card) !important;
-  border-color: var(--color-border) !important;
-  color: var(--text-primary);
+.glass .site-card:hover {
+  background-color: color-mix(in srgb, var(--color-card-hover) 86%, transparent);
+  border-color: var(--color-accent-muted);
 }
 
-.glass.dark .MuiDialog-paper,
-.glass.dark .MuiMenu-paper,
-.glass.dark .MuiPopover-paper {
-  background-color: var(--color-elevated) !important;
+.glass .quick-access-chip {
+  background-color: color-mix(in srgb, var(--color-card) 74%, transparent);
+  border-color: color-mix(in srgb, var(--color-border-strong) 78%, transparent);
+  -webkit-backdrop-filter: saturate(140%) blur(12px);
+  backdrop-filter: saturate(140%) blur(12px);
 }
 
-.glass.light .MuiPaper-root:not(.group-card),
-.glass.light .MuiCard-root,
-.glass.light .site-card {
-  background-color: var(--color-card) !important;
-  border-color: var(--color-border) !important;
+.glass .quick-access-chip:hover {
+  background-color: color-mix(in srgb, var(--color-card-hover) 88%, transparent);
+  border-color: var(--color-accent-muted);
+}
+
+.glass .MuiDialog-paper,
+.glass .MuiMenu-paper,
+.glass .MuiPopover-paper {
+  background-color: color-mix(in srgb, var(--color-elevated) 92%, transparent);
 }
 
 /* 兼容旧模板习惯：隐藏角落里的 GitHub 角标/徽章 */
@@ -209,6 +194,23 @@ button {
 .glass .github-badge,
 .glass #github-link {
   display: none !important;
+}
+
+/* ===== 壁纸模式可读性增强（html[data-has-wallpaper="true"]） ===== */
+html.dark[data-has-wallpaper='true'] .hero-header h1,
+html.dark[data-has-wallpaper='true'] .hero-header p,
+html.dark[data-has-wallpaper='true'] .group-card-header {
+  text-shadow: 0 1px 12px rgba(0, 0, 0, 0.58);
+}
+
+html[data-has-wallpaper='true'] .group-card-header {
+  padding: 6px 12px;
+  border-radius: var(--radius-md);
+  background-color: color-mix(in srgb, var(--color-surface) 62%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-border) 85%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 85%, transparent);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
 }
 
 /* ===== 动态效果 / 性能优化开关的实际接线（html[data-*]） =====
@@ -264,16 +266,98 @@ html[data-compact-mode='true'] .site-card-fallback {
   font-size: 12px !important;
 }
 
+/* ===== 首页快捷直达 Dock 条 ===== */
+.quick-access-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px 5px 7px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border);
+  background-color: var(--color-card);
+  color: var(--text-primary);
+  text-decoration: none;
+  font-family: var(--font-heading);
+  font-size: 12.5px;
+  font-weight: 550;
+  max-width: 170px;
+  flex-shrink: 0;
+  box-shadow: var(--shadow-sm);
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+
+.quick-access-chip:hover {
+  border-color: var(--color-accent-muted);
+  background-color: var(--color-card-hover);
+}
+
+.quick-access-chip-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  padding: 2px;
+  background-color: rgba(255, 255, 255, 0.06);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+html.light .quick-access-chip-icon {
+  background-color: rgba(0, 0, 0, 0.04);
+}
+
+.quick-access-chip-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 4px;
+  display: block;
+}
+
+.quick-access-chip-icon--emoji {
+  padding: 0;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.quick-access-chip-fallback {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 650;
+  background-color: hsla(var(--avatar-hue, 18), 65%, 58%, 0.18);
+  color: hsl(var(--avatar-hue, 18), 72%, 72%);
+}
+
+html.light .quick-access-chip-fallback {
+  background-color: hsla(var(--avatar-hue, 18), 62%, 44%, 0.12);
+  color: hsl(var(--avatar-hue, 18), 62%, 34%);
+}
+
+.quick-access-chip-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ===== SiteCard 静态 CSS 样式（零 Emotion sx 运行时序列化，滚动更流畅） ===== */
 .site-card {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 12px 13px;
+  padding: 10px 12px;
   border-radius: var(--radius-lg);
   border: 1px solid var(--color-border);
   background-color: var(--color-card);
-  min-height: 68px;
+  min-height: 60px;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.045),
     var(--shadow-sm);
@@ -323,10 +407,10 @@ html.light .site-card--editable:hover {
 /* 统一柔光图标托盘：防止深色/透明 Logo（如 GitHub、Notion、X）在深色卡片下隐身 */
 .site-card-icon {
   position: relative;
-  width: 36px;
-  height: 36px;
-  padding: 5px;
-  border-radius: 10px;
+  width: 34px;
+  height: 34px;
+  padding: 4px;
+  border-radius: 9px;
   background-color: rgba(255, 255, 255, 0.06);
   border: 1px solid var(--color-border);
   display: flex;
@@ -341,9 +425,14 @@ html.light .site-card-icon {
 
 .site-card-icon-placeholder {
   position: absolute;
-  inset: 5px;
+  inset: 4px;
   border-radius: 6px;
   background-color: var(--color-border);
+}
+
+.site-card-icon--emoji {
+  font-size: 20px;
+  line-height: 1;
 }
 
 .site-card-icon-img {
@@ -352,12 +441,18 @@ html.light .site-card-icon {
   border-radius: 6px;
   object-fit: contain;
   display: block;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.site-card-icon-img--loaded {
+  opacity: 1;
 }
 
 .site-card-fallback {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
   display: flex;
   align-items: center;
   justify-content: center;

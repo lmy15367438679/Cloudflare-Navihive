@@ -23,6 +23,8 @@ interface AppLayoutProps {
   backgroundBlur?: boolean;
   /** 粒子背景（site.particlesEnabled） */
   particles?: boolean;
+  /** 桌面端侧边栏是否折叠为窄图标栏 */
+  sidebarCollapsed?: boolean;
 }
 
 export default function AppLayout({
@@ -33,8 +35,10 @@ export default function AppLayout({
   backgroundOpacity = '0.15',
   backgroundBlur = false,
   particles = false,
+  sidebarCollapsed = false,
 }: AppLayoutProps) {
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const sidebarWidth = sidebarCollapsed ? '72px' : 'var(--sidebar-width)';
 
   const handleMobileMenuOpen = useCallback(() => setMobileDrawerOpen(true), []);
   const handleMobileMenuClose = useCallback(() => setMobileDrawerOpen(false), []);
@@ -61,9 +65,13 @@ export default function AppLayout({
     : topBar;
 
   const sidebarForDrawer = isValidElement(sidebar)
-    ? cloneElement(sidebar as React.ReactElement<{ onSidebarCollapse?: () => void }>, {
-        onSidebarCollapse: handleMobileMenuClose,
-      })
+    ? cloneElement(
+        sidebar as React.ReactElement<{ onSidebarCollapse?: () => void; collapsed?: boolean }>,
+        {
+          onSidebarCollapse: handleMobileMenuClose,
+          collapsed: false,
+        }
+      )
     : sidebar;
 
   return (
@@ -107,7 +115,7 @@ export default function AppLayout({
               bottom: 0,
               backgroundColor: `rgba(0, 0, 0, ${1 - Number(backgroundOpacity)})`,
               backgroundImage:
-                'radial-gradient(ellipse at center, transparent 38%, rgba(0, 0, 0, 0.38) 100%)',
+                'linear-gradient(180deg, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0.16) 45%, rgba(0, 0, 0, 0.38) 100%)',
               zIndex: 1,
             },
           }}
@@ -122,15 +130,18 @@ export default function AppLayout({
         </Suspense>
       )}
 
-      <Box sx={{ ml: { xs: 0, md: 'var(--sidebar-width)' } }}>{topBarWithMobile}</Box>
+      <Box sx={{ ml: { xs: 0, md: sidebarWidth }, transition: 'margin-left 180ms ease' }}>
+        {topBarWithMobile}
+      </Box>
 
-      {/* 桌面端固定侧边栏：稳定的目录结构，避免悬浮展开造成布局和焦点跳动 */}
+      {/* 桌面端固定侧边栏：支持展开/收起为窄图标栏 */}
       <Box
         sx={{
           display: { xs: 'none', md: 'block' },
           position: 'fixed',
           inset: '0 auto 0 0',
-          width: 'var(--sidebar-width)',
+          width: sidebarWidth,
+          transition: 'width 180ms ease',
           zIndex: 1200,
         }}
       >
@@ -159,7 +170,8 @@ export default function AppLayout({
         sx={{
           position: 'relative',
           zIndex: 2,
-          ml: { xs: 0, md: 'var(--sidebar-width)' },
+          ml: { xs: 0, md: sidebarWidth },
+          transition: 'margin-left 180ms ease',
           minHeight: 'calc(100vh - var(--topbar-height))',
           // 注意：不给 main 加 will-change——内容含几百张卡片、总高可达上万像素，
           // 对 Chrome 而言是超大型合成层，超出上限会被放弃合成甚至反复重试（有害）。

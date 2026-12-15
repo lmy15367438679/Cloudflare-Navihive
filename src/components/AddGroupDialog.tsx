@@ -15,6 +15,7 @@ import {
 } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import type { Group } from '../API/http';
+import EmojiPickerBar from './EmojiPickerBar';
 
 interface AddGroupDialogProps {
   open: boolean;
@@ -32,12 +33,14 @@ export default function AddGroupDialog({
   onError,
 }: AddGroupDialogProps) {
   const [name, setName] = useState('');
+  const [icon, setIcon] = useState('');
   const [isPublic, setIsPublic] = useState(1);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (open) {
       setName('');
+      setIcon('');
       setIsPublic(1);
       setSubmitting(false);
     }
@@ -55,7 +58,12 @@ export default function AddGroupDialog({
     }
     setSubmitting(true);
     try {
-      await onCreate({ name: trimmed, order_num: defaultOrderNum, is_public: isPublic });
+      await onCreate({
+        name: trimmed,
+        icon: icon.trim(),
+        order_num: defaultOrderNum,
+        is_public: isPublic,
+      });
       onClose();
     } finally {
       setSubmitting(false);
@@ -92,6 +100,7 @@ export default function AddGroupDialog({
             onChange={(e) => setName(e.target.value)}
             sx={{ mb: 2 }}
           />
+          <EmojiPickerBar value={icon} onChange={setIcon} />
           <FormControlLabel
             control={
               <Switch

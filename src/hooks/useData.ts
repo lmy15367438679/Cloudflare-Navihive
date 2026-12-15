@@ -328,6 +328,7 @@ export function useData({ api, onError, initialGroups }: UseDataOptions) {
           groups: currentGroups.map((group) => ({
             id: group.id,
             name: group.name,
+            icon: group.icon || '',
             order_num: group.order_num,
             is_public: group.is_public ?? 1,
           })),
@@ -356,66 +357,58 @@ export function useData({ api, onError, initialGroups }: UseDataOptions) {
     [onError]
   );
 
-  // 导入数据
-  const handleImportData = useCallback(
-    async (importFile: File): Promise<{ success: boolean; message?: string }> => {
+  // 直接导入解析后的 ExportData 负载（供 JSON 与浏览器书签 HTML 复用）
+  const handleImportPayload = useCallback(
+    async (importData: ExportData): Promise<{ success: boolean; message?: string }> => {
       try {
-        const fileReader = new FileReader();
+        if (!importData.groups || !Array.isArray(importData.groups)) {
+          throw new Error('导入数据格式错误：缺少分组数据');
+        }
+        if (!importData.sites || !Array.isArray(importData.sites)) {
+          throw new Error('导入数据格式错误：缺少站点数据');
+        }
+        if (!importData.configs || typeof importData.configs !== 'object') {
+          throw new Error('导入数据格式错误：缺少配置数据');
+        }
 
-        return new Promise((resolve, reject) => {
-          fileReader.onload = async (e) => {
-            try {
-              if (!e.target?.result) {
-                throw new Error('读取文件失败');
-              }
+        const result = await api.importData(importData);
+        if (!result.success) {
+          throw new Error(result.error || '导入失败');
+        }
 
-              const importData = JSON.parse(e.target.result as string);
+        const stats = result.stats;
+        let summary = '导入成功！';
+        if (stats) {
+          summary = [
+            `导入成功！`,
+            `分组：发现${stats.groups.total}个，新建${stats.groups.created}个，合并${stats.groups.merged}个`,
+            `卡片：发现${stats.sites.total}个，新建${stats.sites.created}个，更新${stats.sites.updated}个，跳过${stats.sites.skipped}个`,
+          ].join('\n');
+        }
 
-              if (!importData.groups || !Array.isArray(importData.groups)) {
-                throw new Error('导入文件格式错误：缺少分组数据');
-              }
-              if (!importData.sites || !Array.isArray(importData.sites)) {
-                throw new Error('导入文件格式错误：缺少站点数据');
-              }
-              if (!importData.configs || typeof importData.configs !== 'object') {
-                throw new Error('导入文件格式错误：缺少配置数据');
-              }
-
-              const result = await api.importData(importData);
-
-              if (!result.success) {
-                throw new Error(result.error || '导入失败');
-              }
-
-              const stats = result.stats;
-              let summary = '导入成功！';
-              if (stats) {
-                summary = [
-                  `导入成功！`,
-                  `分组：发现${stats.groups.total}个，新建${stats.groups.created}个，合并${stats.groups.merged}个`,
-                  `卡片：发现${stats.sites.total}个，新建${stats.sites.created}个，更新${stats.sites.updated}个，跳过${stats.sites.skipped}个`,
-                ].join('\n');
-              }
-
-              await fetchData({ silent: true });
-              resolve({ success: true, message: summary });
-            } catch (err) {
-              reject(err);
-            }
-          };
-
-          fileReader.onerror = () => {
-            reject(new Error('读取文件失败'));
-          };
-
-          fileReader.readAsText(importFile, 'UTF-8');
-        });
+        await fetchData({ silent: true });
+        return { success: true, message: summary };
       } catch (err) {
         onError('导入数据失败: ' + (err instanceof Error ? err.message : '未知错误'));
         return { success: false };
       }
     },
     [api, fetchData, onError]
+  );
+
+  // 导入数据
+  const handleImportData = useCallback(
+    async (importFile: File): Promise<{ success: boolean; message?: string }> => {
+      try {
+        const text = await importFile.text();
+        const importData = JSON.parse(text) as ExportData;
+        return await handleImportPayload(importData);
+      } catch (err) {
+        onError('导入数据失败: ' + (err instanceof Error ? err.message : '未知错误'));
+        return { success: false };
+      }
+    },
+    [handleImportPayload, onError]
   );
 
   return {
@@ -437,5 +430,6 @@ export function useData({ api, onError, initialGroups }: UseDataOptions) {
     handleCreateSite,
     handleExportData,
     handleImportData,
+    handleImportPayload,
   };
 }

@@ -16,6 +16,7 @@ import CloseIcon from '@mui/icons-material/Close';
 import DeleteIcon from '@mui/icons-material/Delete';
 import { Group } from '../API/http';
 import ConfirmDialog from './ConfirmDialog';
+import EmojiPickerBar from './EmojiPickerBar';
 
 interface EditGroupDialogProps {
   open: boolean;
@@ -33,12 +34,14 @@ const EditGroupDialog: React.FC<EditGroupDialogProps> = ({
   onDelete,
 }) => {
   const [name, setName] = useState('');
+  const [icon, setIcon] = useState('');
   const [isPublic, setIsPublic] = useState(true);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   React.useEffect(() => {
     if (group && open) {
       setName(group.name);
+      setIcon(group.icon || '');
       setIsPublic(group.is_public !== 0);
     }
   }, [group, open]);
@@ -51,6 +54,7 @@ const EditGroupDialog: React.FC<EditGroupDialogProps> = ({
       ...group,
       id: group.id,
       name: name.trim(),
+      icon: icon.trim(),
       is_public: isPublic ? 1 : 0,
     });
   };
@@ -84,6 +88,8 @@ const EditGroupDialog: React.FC<EditGroupDialogProps> = ({
                 required
               />
             </Box>
+
+            <EmojiPickerBar value={icon} onChange={setIcon} />
 
             <Box sx={{ mb: 1 }}>
               <FormControlLabel

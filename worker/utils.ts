@@ -212,6 +212,73 @@ function extractFaviconHref(html: string, baseUrl: string): string {
   return fallbackHref;
 }
 
+export function detectImageContentType(rawContentType: string, bytes: Uint8Array): string | null {
+  const ct = (rawContentType.split(';')[0] || '').trim().toLowerCase();
+  if (bytes.byteLength === 0) return null;
+  if (ct.startsWith('image/')) return ct;
+  if (ct.startsWith('text/html') || ct === 'application/json') return null;
+
+  // PNG: 89 50 4E 47
+  if (
+    bytes.byteLength >= 4 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return 'image/png';
+  }
+  // JPEG: FF D8 FF
+  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // GIF: GIF8
+  if (
+    bytes.byteLength >= 4 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38
+  ) {
+    return 'image/gif';
+  }
+  // WebP: RIFF....WEBP
+  if (
+    bytes.byteLength >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  // ICO / CUR: 00 00 01 00 or 00 00 02 00
+  if (
+    bytes.byteLength >= 4 &&
+    bytes[0] === 0x00 &&
+    bytes[1] === 0x00 &&
+    (bytes[2] === 0x01 || bytes[2] === 0x02) &&
+    bytes[3] === 0x00
+  ) {
+    return 'image/x-icon';
+  }
+  // SVG: <svg or <?xml ... <svg
+  const headText = new TextDecoder()
+    .decode(bytes.subarray(0, 512))
+    .replace(/^\uFEFF/, '')
+    .trimStart()
+    .toLowerCase();
+  if (headText.startsWith('<svg') || (headText.startsWith('<?xml') && headText.includes('<svg'))) {
+    return 'image/svg+xml';
+  }
+
+  return null;
+}
+
 /**
  * 解析目标网页的标题、描述和图标（带 5s 超时、256KB 截断和 SSRF 防护）
  */

@@ -7,11 +7,16 @@ import {
   ListItemText,
   Divider,
   Tooltip,
+  Button,
 } from '@mui/material';
 import MoreVertIcon from '@mui/icons-material/MoreVert';
 import MenuIcon from '@mui/icons-material/Menu';
 import HomeIcon from '@mui/icons-material/Home';
 import SearchIcon from '@mui/icons-material/Search';
+import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
+import DoneIcon from '@mui/icons-material/Done';
+import PublicIcon from '@mui/icons-material/Public';
+import HomeWorkOutlinedIcon from '@mui/icons-material/HomeWorkOutlined';
 import ThemeToggle, { type ThemePreference } from '../ThemeToggle';
 import { useState } from 'react';
 
@@ -39,6 +44,16 @@ interface TopBarProps {
   onShowAll?: () => void;
   /** 当前是否处于某个分组或收藏子视图（用于显示“回到全部”按钮） */
   isGroupView?: boolean;
+  /** 是否处于布局管理编辑模式 */
+  isEditWorkspace?: boolean;
+  /** 切换布局管理模式 */
+  onToggleEditWorkspace?: () => void;
+  /** 当前访问网络模式（公网 / 内网） */
+  networkMode?: 'external' | 'internal';
+  /** 是否存在任意配置了内网地址的站点 */
+  hasAnyInternalUrl?: boolean;
+  /** 切换公网/内网访问 */
+  onToggleNetworkMode?: () => void;
 }
 
 export default function TopBar({
@@ -61,6 +76,11 @@ export default function TopBar({
   onMobileMenuOpen,
   onShowAll,
   isGroupView = false,
+  isEditWorkspace = false,
+  onToggleEditWorkspace,
+  networkMode = 'external',
+  hasAnyInternalUrl = false,
+  onToggleNetworkMode,
 }: TopBarProps) {
   const [menuAnchor, setMenuAnchor] = useState<null | HTMLElement>(null);
 
@@ -186,6 +206,99 @@ export default function TopBar({
           </Tooltip>
         )}
 
+        {hasAnyInternalUrl && onToggleNetworkMode && (
+          <Tooltip
+            title={
+              networkMode === 'internal'
+                ? '当前使用内网地址（点击切回公网）'
+                : '当前使用公网地址（点击切换内网）'
+            }
+          >
+            <Button
+              size='small'
+              variant={networkMode === 'internal' ? 'contained' : 'outlined'}
+              onClick={onToggleNetworkMode}
+              startIcon={
+                networkMode === 'internal' ? (
+                  <HomeWorkOutlinedIcon sx={{ fontSize: 15 }} />
+                ) : (
+                  <PublicIcon sx={{ fontSize: 15 }} />
+                )
+              }
+              sx={{
+                minWidth: 'auto',
+                px: { xs: 1, sm: 1.25 },
+                py: 0.4,
+                minHeight: 30,
+                borderRadius: 'var(--radius-full)',
+                fontSize: '12px',
+                fontWeight: 600,
+                ...(networkMode === 'internal'
+                  ? {
+                      bgcolor: 'var(--color-info)',
+                      color: '#081826',
+                      '&:hover': { bgcolor: 'var(--color-info)' },
+                    }
+                  : {
+                      borderColor: 'var(--color-border)',
+                      color: 'var(--text-secondary)',
+                      bgcolor: 'var(--color-elevated)',
+                      '&:hover': {
+                        borderColor: 'var(--color-border-strong)',
+                        color: 'var(--text-primary)',
+                      },
+                    }),
+              }}
+            >
+              {networkMode === 'internal' ? '内网' : '外网'}
+            </Button>
+          </Tooltip>
+        )}
+
+        {isAuthenticated && onToggleEditWorkspace && (
+          <Tooltip title={isEditWorkspace ? '退出布局管理模式 (E)' : '进入布局管理模式 (E)'}>
+            <Button
+              size='small'
+              variant={isEditWorkspace ? 'contained' : 'outlined'}
+              onClick={onToggleEditWorkspace}
+              startIcon={
+                isEditWorkspace ? (
+                  <DoneIcon sx={{ fontSize: 15 }} />
+                ) : (
+                  <EditOutlinedIcon sx={{ fontSize: 15 }} />
+                )
+              }
+              sx={{
+                minWidth: 'auto',
+                px: { xs: 1, sm: 1.4 },
+                py: 0.4,
+                minHeight: 30,
+                borderRadius: 'var(--radius-full)',
+                fontSize: '12px',
+                fontWeight: 600,
+                ...(isEditWorkspace
+                  ? {
+                      bgcolor: 'var(--color-accent)',
+                      color: 'var(--text-on-accent)',
+                      '&:hover': { bgcolor: 'var(--color-accent-hover)' },
+                    }
+                  : {
+                      borderColor: 'var(--color-border)',
+                      color: 'var(--text-secondary)',
+                      bgcolor: 'var(--color-elevated)',
+                      '&:hover': {
+                        borderColor: 'var(--color-accent-muted)',
+                        color: 'var(--color-accent)',
+                        bgcolor: 'var(--color-accent-dim)',
+                      },
+                    }),
+              }}
+            >
+              {isEditWorkspace ? '完成编辑' : '管理布局'}
+            </Button>
+          </Tooltip>
+        )}
+
         <ThemeToggle
           darkMode={darkMode}
           themePreference={themePreference}
@@ -235,7 +348,7 @@ export default function TopBar({
                   onOpenBatchMove();
                 }}
               >
-                <ListItemText>批量移动</ListItemText>
+                <ListItemText>批量管理</ListItemText>
               </MenuItem>
               <MenuItem
                 onClick={() => {

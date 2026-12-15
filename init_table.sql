@@ -2,6 +2,7 @@
 CREATE TABLE IF NOT EXISTS groups (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
+    icon TEXT DEFAULT '',
     order_num INTEGER NOT NULL,
     is_public INTEGER DEFAULT 1,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -14,6 +15,7 @@ CREATE TABLE IF NOT EXISTS sites (
     group_id INTEGER NOT NULL,
     name TEXT NOT NULL,
     url TEXT NOT NULL,
+    internal_url TEXT DEFAULT '',
     icon TEXT,
     description TEXT,
     notes TEXT,
@@ -42,4 +44,4 @@ CREATE INDEX IF NOT EXISTS idx_sites_is_public ON sites(is_public);
 
 -- 设置初始化标志
 INSERT OR IGNORE INTO configs (key, value) VALUES ('DB_INITIALIZED', 'true');
-INSERT OR IGNORE INTO configs (key, value) VALUES ('DB_SCHEMA_VERSION', '2');
+INSERT OR IGNORE INTO configs (key, value) VALUES ('DB_SCHEMA_VERSION', '3');

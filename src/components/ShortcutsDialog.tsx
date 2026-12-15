@@ -12,6 +12,7 @@ const SHORTCUTS = [
   { keys: ['/'], label: '非输入状态下快速聚焦搜索', authOnly: false },
   { keys: ['↑', '↓', 'Enter'], label: '在搜索面板中上下切换并打开站点', authOnly: false },
   { keys: ['t'], label: '循环切换主题（跟随系统 / 浅色 / 深色）', authOnly: false },
+  { keys: ['e'], label: '切换布局管理模式（排序/编辑分组）', authOnly: true },
   { keys: ['n'], label: '快速新增站点（支持粘贴网址自动识别）', authOnly: true },
   { keys: ['?'], label: '打开或关闭快捷键速查表', authOnly: false },
   { keys: ['Esc'], label: '关闭当前弹窗或面板', authOnly: false },

@@ -344,6 +344,25 @@ export default function EnhancedSettings({
                   </Typography>
                 </Box>
               }
+              sx={{ mb: 1, display: 'flex' }}
+            />
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={tempConfigs['site.showQuickAccess'] !== 'false'}
+                  onChange={(e) =>
+                    handleConfigChange('site.showQuickAccess', e.target.checked ? 'true' : 'false')
+                  }
+                />
+              }
+              label={
+                <Box>
+                  <Typography variant='body1'>显示首页「快捷直达」栏</Typography>
+                  <Typography variant='caption' color='text.secondary'>
+                    在首页顶部展示收藏与最近访问的高频站点，一键直达
+                  </Typography>
+                </Box>
+              }
               sx={{ mb: 2, display: 'flex' }}
             />
 

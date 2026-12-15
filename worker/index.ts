@@ -34,6 +34,7 @@ import {
   createErrorResponse,
   createJsonResponse,
   createResponse,
+  detectImageContentType,
   fetchPageMetadata,
   log,
 } from './utils';
@@ -255,6 +256,18 @@ export default {
               { status: 400 }
             );
           }
+          if (data.icon !== undefined) {
+            if (typeof data.icon !== 'string') {
+              return createJsonResponse(
+                { success: false, message: '分组图标必须是字符串' },
+                request,
+                {
+                  status: 400,
+                }
+              );
+            }
+            data.icon = data.icon.trim().slice(0, 16);
+          }
           if (data.order_num !== undefined && typeof data.order_num !== 'number') {
             return createJsonResponse({ success: false, message: '排序号必须是数字' }, request, {
               status: 400,
@@ -297,6 +310,48 @@ export default {
         }
         const moved = await api.batchMoveSites(data.site_ids, data.target_group_id);
         return createJsonResponse({ success: true, moved }, request);
+      }
+
+      if (path === 'sites/batch-delete' && method === 'POST') {
+        const data = (await validateRequestBody(request)) as { site_ids?: unknown };
+        const validIds = Array.isArray(data?.site_ids)
+          ? data.site_ids.filter((id): id is number => Number.isSafeInteger(id) && Number(id) > 0)
+          : [];
+        if (validIds.length === 0) {
+          return createJsonResponse(
+            { success: false, message: '请提供有效的站点ID列表' },
+            request,
+            { status: 400 }
+          );
+        }
+        const deleted = await api.batchDeleteSites(validIds);
+        return createJsonResponse({ success: true, deleted }, request);
+      }
+
+      if (path === 'sites/batch-visibility' && method === 'PUT') {
+        const data = (await validateRequestBody(request)) as {
+          site_ids?: unknown;
+          is_public?: unknown;
+        };
+        const validIds = Array.isArray(data?.site_ids)
+          ? data.site_ids.filter((id): id is number => Number.isSafeInteger(id) && Number(id) > 0)
+          : [];
+        if (validIds.length === 0) {
+          return createJsonResponse(
+            { success: false, message: '请提供有效的站点ID列表' },
+            request,
+            { status: 400 }
+          );
+        }
+        if (data.is_public !== 0 && data.is_public !== 1) {
+          return createJsonResponse(
+            { success: false, message: 'is_public 必须是 0 (私密) 或 1 (公开)' },
+            request,
+            { status: 400 }
+          );
+        }
+        const updated = await api.batchUpdateSitesVisibility(validIds, data.is_public);
+        return createJsonResponse({ success: true, updated }, request);
       }
 
       if (path.startsWith('sites/') && path.endsWith('/move') && method === 'PUT') {
@@ -371,14 +426,45 @@ export default {
             }
             data.url = normalized;
           }
-          if (data.icon !== undefined && data.icon !== '') {
-            const normalizedIcon = normalizeExternalUrl(data.icon, true);
-            if (!normalizedIcon) {
-              return createJsonResponse({ success: false, message: '无效的图标URL格式' }, request, {
-                status: 400,
-              });
+          if (data.internal_url !== undefined) {
+            if (typeof data.internal_url !== 'string') {
+              return createJsonResponse(
+                { success: false, message: '内网/备用URL必须是字符串' },
+                request,
+                { status: 400 }
+              );
             }
-            data.icon = normalizedIcon;
+            if (data.internal_url.trim() === '') {
+              data.internal_url = '';
+            } else {
+              const normalizedInternal = normalizeExternalUrl(data.internal_url, false);
+              if (!normalizedInternal) {
+                return createJsonResponse(
+                  { success: false, message: '无效的内网/备用URL格式' },
+                  request,
+                  { status: 400 }
+                );
+              }
+              data.internal_url = normalizedInternal;
+            }
+          }
+          if (data.icon !== undefined && data.icon !== '') {
+            const trimmedIcon = data.icon.trim();
+            if (trimmedIcon.startsWith('emoji:') && trimmedIcon.length <= 24) {
+              data.icon = trimmedIcon;
+            } else {
+              const normalizedIcon = normalizeExternalUrl(data.icon, true);
+              if (!normalizedIcon) {
+                return createJsonResponse(
+                  { success: false, message: '无效的图标URL格式' },
+                  request,
+                  {
+                    status: 400,
+                  }
+                );
+              }
+              data.icon = normalizedIcon;
+            }
           }
           if (
             data.is_public !== undefined &&
@@ -619,7 +705,7 @@ async function handleIconProxy(
       status,
       headers: {
         'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'public, max-age=600, s-maxage=600',
+        'Cache-Control': 'public, max-age=120, s-maxage=120',
         'Access-Control-Allow-Origin': '*',
       },
     });
@@ -640,8 +726,12 @@ async function handleIconProxy(
 
     if (!upstream.ok) return cacheNegative('图标获取失败', 404);
 
-    const contentType = ((upstream.headers.get('Content-Type') || '').split(';')[0] ?? '').trim();
-    if (!contentType.startsWith('image/')) return cacheNegative('非图片内容', 415);
+    const rawCt = ((upstream.headers.get('Content-Type') || '').split(';')[0] ?? '')
+      .trim()
+      .toLowerCase();
+    if (rawCt === 'text/html' || rawCt === 'application/json') {
+      return cacheNegative('非图片内容', 415);
+    }
 
     const contentLen = upstream.headers.get('Content-Length');
     if (contentLen && parseInt(contentLen, 10) > 512 * 1024) {
@@ -649,12 +739,16 @@ async function handleIconProxy(
     }
 
     const body = await upstream.arrayBuffer();
+    if (body.byteLength === 0) return cacheNegative('空图标内容', 404);
     if (body.byteLength > 512 * 1024) return cacheNegative('图标过大', 413);
+
+    const detectedType = detectImageContentType(rawCt, new Uint8Array(body));
+    if (!detectedType) return cacheNegative('非图片内容', 415);
 
     const response = new Response(body, {
       status: 200,
       headers: {
-        'Content-Type': contentType || 'image/png',
+        'Content-Type': detectedType,
         'Cache-Control': 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=604800',
         'Access-Control-Allow-Origin': '*',
         'Content-Security-Policy':
