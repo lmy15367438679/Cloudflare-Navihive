@@ -780,8 +780,10 @@ async function handleLogin(
       request.headers.get('X-Forwarded-For') ||
       'unknown';
 
-    if (!loginRateLimiter.check(clientIP)) {
-      const remaining = loginRateLimiter.getRemaining(clientIP);
+    // L1 内存快速限流 + L2 D1 持久化限流（防止 Worker 冷启动/多节点绕过）
+    const d1Limit = await api.checkLoginRateLimit(clientIP);
+    if (!d1Limit.allowed || !loginRateLimiter.check(clientIP)) {
+      const remaining = Math.min(loginRateLimiter.getRemaining(clientIP), d1Limit.remaining);
       log({
         level: 'warn',
         message: '登录速率限制触发',
@@ -809,11 +811,13 @@ async function handleLogin(
     const result = await api.login(loginData as LoginRequest);
     if (result.success && result.token) {
       loginRateLimiter.reset(clientIP);
+      await api.resetLoginRateLimit(clientIP);
       const maxAge = loginData.rememberMe ? 30 * 24 * 60 * 60 : 24 * 60 * 60;
       return createJsonResponse({ success: true, message: result.message }, request, {
         headers: { 'Set-Cookie': buildAuthCookie(result.token, maxAge, isHttps) },
       });
     }
+    await api.recordFailedLoginAttempt(clientIP);
     return createJsonResponse(result, request);
   } catch (error) {
     return createJsonResponse(

@@ -34,6 +34,13 @@ CREATE TABLE IF NOT EXISTS configs (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 创建登录限流表
+CREATE TABLE IF NOT EXISTS login_attempts (
+    ip TEXT PRIMARY KEY,
+    count INTEGER NOT NULL DEFAULT 0,
+    reset_at INTEGER NOT NULL
+);
+
 -- 创建索引提升查询性能
 CREATE INDEX IF NOT EXISTS idx_groups_order ON groups(order_num);
 CREATE INDEX IF NOT EXISTS idx_groups_is_public ON groups(is_public);
@@ -44,4 +51,4 @@ CREATE INDEX IF NOT EXISTS idx_sites_is_public ON sites(is_public);
 
 -- 设置初始化标志
 INSERT OR IGNORE INTO configs (key, value) VALUES ('DB_INITIALIZED', 'true');
-INSERT OR IGNORE INTO configs (key, value) VALUES ('DB_SCHEMA_VERSION', '3');
+INSERT OR IGNORE INTO configs (key, value) VALUES ('DB_SCHEMA_VERSION', '4');

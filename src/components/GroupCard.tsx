@@ -1,30 +1,14 @@
-import React, { useState, useEffect, useCallback, memo } from 'react';
+import React, { useState, useEffect, useCallback, memo, lazy, Suspense } from 'react';
 import { Site, Group } from '../API/http';
 import SiteCard from './SiteCard';
-import { GroupWithSites } from '../types';
-import EditGroupDialog from './EditGroupDialog';
+import type { GroupDragProps, GroupWithSites } from '../types';
 import ConfirmDialog from './ConfirmDialog';
 import { useContextMenu } from './useContextMenu';
 import { ContextMenuPopper } from './ContextMenu';
 import { groupContextActions } from './ContextMenuActions';
-import {
-  DndContext,
-  closestCenter,
-  KeyboardSensor,
-  PointerSensor,
-  TouchSensor,
-  useSensor,
-  useSensors,
-  DragEndEvent,
-} from '@dnd-kit/core';
-import {
-  arrayMove,
-  SortableContext,
-  useSortable,
-  sortableKeyboardCoordinates,
-  rectSortingStrategy,
-} from '@dnd-kit/sortable';
-import { CSS } from '@dnd-kit/utilities';
+
+const EditGroupDialog = lazy(() => import('./EditGroupDialog'));
+const SortableSitesGrid = lazy(() => import('./SortableSitesGrid'));
 // 引入Material UI组件
 import {
   Paper,
@@ -81,6 +65,12 @@ interface GroupCardProps {
   onSiteVisit?: (siteId: number) => void;
   /** 网络访问模式（外网 / 内网） */
   networkMode?: 'external' | 'internal';
+  /** 浏览态站点排序方式 */
+  siteSortOrder?: 'custom' | 'recent' | 'name' | 'newest';
+  /** 最近访问站点 ID 列表（用于 recent 排序） */
+  recentSiteIds?: number[];
+  /** 由 SortableGroupList 注入的分组拖拽属性（避免主包静态引入 @dnd-kit） */
+  groupDragProps?: GroupDragProps;
 }
 
 const GroupCard = memo(function GroupCard({
@@ -108,19 +98,11 @@ const GroupCard = memo(function GroupCard({
   onCopyUrl,
   onSiteVisit,
   networkMode = 'external',
+  siteSortOrder = 'custom',
+  recentSiteIds = [],
+  groupDragProps,
 }: GroupCardProps) {
-  const groupSortableId = `group-${group.id}`;
-  const {
-    attributes: groupDragAttributes,
-    listeners: groupDragListeners,
-    setNodeRef: setGroupNodeRef,
-    transform: groupTransform,
-    transition: groupTransition,
-    isDragging: isGroupDragging,
-  } = useSortable({
-    id: groupSortableId,
-    disabled: !enableGroupDrag || isGroupOrderUpdating,
-  });
+  const isGroupDragging = groupDragProps?.isDragging ?? false;
 
   const canManage = canManageProp ?? viewMode === 'edit';
   const [isExternalSiteDropTarget, setIsExternalSiteDropTarget] = useState(false);
@@ -175,43 +157,6 @@ const GroupCard = memo(function GroupCard({
     }
   }, [collapseAllSignal]);
 
-  // 配置传感器，支持鼠标、触摸和键盘操作
-  const sensors = useSensors(
-    useSensor(PointerSensor, {
-      activationConstraint: {
-        distance: 5, // 5px 的移动才激活拖拽，防止误触
-      },
-    }),
-    useSensor(TouchSensor, {
-      activationConstraint: {
-        delay: 250, // 延迟250ms激活，防止误触
-        tolerance: 5, // 容忍5px的移动
-      },
-    }),
-    useSensor(KeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
-    })
-  );
-
-  // 站点拖拽结束处理函数
-  const handleSiteDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event;
-
-    if (!over) return;
-
-    if (active.id !== over.id) {
-      // 查找拖拽的站点索引
-      const oldIndex = sites.findIndex((site) => `site-${site.id}` === active.id);
-      const newIndex = sites.findIndex((site) => `site-${site.id}` === over.id);
-
-      if (oldIndex !== -1 && newIndex !== -1) {
-        // 更新本地站点顺序
-        const newSites = arrayMove(sites, oldIndex, newIndex);
-        setSites(newSites);
-      }
-    }
-  };
-
   // 右键菜单处理函数
   const handleContextMenu = useCallback(
     (e: React.MouseEvent) => {
@@ -251,13 +196,42 @@ const GroupCard = memo(function GroupCard({
     // 使用本地状态中的站点数据
     const sitesToRender = isCurrentEditingGroup ? sites : group.sites;
 
-    // 浏览模式：收藏站点置顶（稳定排序，保持其余站点原有顺序）
+    // 浏览模式：按选定排序规则排布，同时保持收藏站点置顶（稳定排序）
     let orderedSites = sitesToRender;
-    if (viewMode !== 'edit' && favoriteIds && favoriteIds.size > 0) {
-      orderedSites = [...sitesToRender].sort(
-        (a, b) =>
-          (favoriteIds.has(b.id as number) ? 1 : 0) - (favoriteIds.has(a.id as number) ? 1 : 0)
-      );
+    if (viewMode !== 'edit') {
+      const recentRank = new Map<number, number>();
+      recentSiteIds.forEach((id, idx) => recentRank.set(id, idx));
+
+      const needsCustomSort = siteSortOrder !== 'custom';
+      const hasFavs = Boolean(favoriteIds && favoriteIds.size > 0);
+      if (needsCustomSort || hasFavs) {
+        orderedSites = [...sitesToRender].sort((a, b) => {
+          if (hasFavs) {
+            const favDiff =
+              (favoriteIds!.has(b.id as number) ? 1 : 0) -
+              (favoriteIds!.has(a.id as number) ? 1 : 0);
+            if (favDiff !== 0) return favDiff;
+          }
+          if (siteSortOrder === 'name') {
+            return a.name.localeCompare(b.name, 'zh-Hans-CN');
+          }
+          if (siteSortOrder === 'newest') {
+            return (b.id ?? 0) - (a.id ?? 0);
+          }
+          if (siteSortOrder === 'recent') {
+            const ra =
+              a.id != null
+                ? (recentRank.get(a.id) ?? Number.MAX_SAFE_INTEGER)
+                : Number.MAX_SAFE_INTEGER;
+            const rb =
+              b.id != null
+                ? (recentRank.get(b.id) ?? Number.MAX_SAFE_INTEGER)
+                : Number.MAX_SAFE_INTEGER;
+            if (ra !== rb) return ra - rb;
+          }
+          return 0;
+        });
+      }
     }
 
     // 如果当前不是正在编辑的分组且处于站点排序模式，不显示站点
@@ -265,68 +239,27 @@ const GroupCard = memo(function GroupCard({
       return null;
     }
 
-    // 如果是编辑模式，使用DndContext包装
+    // 如果是编辑排序模式，按需挂载 SortableSitesGrid
     if (isCurrentEditingGroup) {
       return (
-        <DndContext
-          sensors={sensors}
-          collisionDetection={closestCenter}
-          onDragEnd={handleSiteDragEnd}
-        >
-          <SortableContext
-            items={sitesToRender.map((site) => `site-${site.id}`)}
-            strategy={rectSortingStrategy}
-          >
-            <Box sx={{ width: '100%' }}>
-              <Box
-                className='group-sites-row'
-                sx={{
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  margin: -1, // 抵消内部padding，确保边缘对齐
-                }}
-              >
-                {sitesToRender.map((site, idx) => (
-                  <Box
-                    key={site.id || idx}
-                    className='group-site-item'
-                    sx={{
-                      width: {
-                        xs: '100%',
-                        sm: '50%',
-                        md: '33.33%',
-                        lg: '25%',
-                        xl: '20%',
-                      },
-                      padding: 1, // 与浏览态列宽保持一致，防止点击排序瞬间布局跳动
-                      boxSizing: 'border-box',
-                    }}
-                  >
-                    <SiteCard
-                      site={site}
-                      onUpdate={onUpdate}
-                      onDelete={onDelete}
-                      isEditMode={true}
-                      viewMode={viewMode}
-                      canManage={canManage}
-                      index={idx}
-                      iconApi={configs?.['site.iconApi']} // 传入iconApi配置
-                      groups={groups}
-                      onMoveGroup={onMoveGroup}
-                      isFavorite={favoriteIds?.has(site.id as number) ?? false}
-                      onToggleFavorite={onToggleFavorite}
-                      onCopyUrl={onCopyUrl}
-                      onSiteVisit={onSiteVisit}
-                      lazyLoadImages={configs?.['site.lazyLoadImages'] === 'true'} // 懒加载开关（性能优化）
-                      imageCache={configs?.['site.imageCache'] === 'true'} // 图标本地缓存开关（性能优化）
-                      networkMode={networkMode}
-                    />
-                  </Box>
-                ))}
-              </Box>
-            </Box>
-          </SortableContext>
-        </DndContext>
+        <Suspense fallback={null}>
+          <SortableSitesGrid
+            sites={sitesToRender}
+            onSitesChange={setSites}
+            viewMode={viewMode}
+            canManage={canManage}
+            configs={configs}
+            groups={groups}
+            favoriteIds={favoriteIds}
+            networkMode={networkMode}
+            onUpdate={onUpdate}
+            onDelete={onDelete}
+            onMoveGroup={onMoveGroup}
+            onToggleFavorite={onToggleFavorite}
+            onCopyUrl={onCopyUrl}
+            onSiteVisit={onSiteVisit}
+          />
+        </Suspense>
       );
     }
 
@@ -418,7 +351,7 @@ const GroupCard = memo(function GroupCard({
 
   return (
     <Paper
-      ref={setGroupNodeRef}
+      ref={groupDragProps?.setNodeRef}
       elevation={0}
       onContextMenu={handleContextMenu}
       onDragOver={(e) => {
@@ -446,12 +379,7 @@ const GroupCard = memo(function GroupCard({
       }}
       className='group-card'
       data-group-dragging={isGroupDragging ? 'true' : undefined}
-      style={{
-        transform: CSS.Transform.toString(groupTransform),
-        transition: groupTransition,
-        zIndex: isGroupDragging ? 20 : undefined,
-        position: 'relative',
-      }}
+      style={groupDragProps?.style}
       sx={{
         borderRadius: isExternalSiteDropTarget ? 'var(--radius-lg)' : 0,
         p: isExternalSiteDropTarget ? 1 : 0,
@@ -504,8 +432,8 @@ const GroupCard = memo(function GroupCard({
                   disabled={isGroupOrderUpdating}
                   aria-label='拖动调整分组顺序'
                   aria-busy={isGroupOrderUpdating}
-                  {...groupDragAttributes}
-                  {...groupDragListeners}
+                  {...(groupDragProps?.attributes ?? {})}
+                  {...(groupDragProps?.listeners ?? {})}
                   sx={{
                     width: 44,
                     height: 44,
@@ -704,15 +632,17 @@ const GroupCard = memo(function GroupCard({
         {renderSites()}
       </Collapse>
 
-      {/* 编辑分组弹窗（按需挂载） */}
+      {/* 编辑分组弹窗（按需懒加载挂载） */}
       {editDialogOpen && onUpdateGroup && onDeleteGroup && (
-        <EditGroupDialog
-          open={editDialogOpen}
-          group={group}
-          onClose={() => setEditDialogOpen(false)}
-          onSave={handleUpdateGroup}
-          onDelete={handleDeleteGroup}
-        />
+        <Suspense fallback={null}>
+          <EditGroupDialog
+            open={editDialogOpen}
+            group={group}
+            onClose={() => setEditDialogOpen(false)}
+            onSave={handleUpdateGroup}
+            onDelete={handleDeleteGroup}
+          />
+        </Suspense>
       )}
 
       {/* 分组右键菜单（按需挂载） */}

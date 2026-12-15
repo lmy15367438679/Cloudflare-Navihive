@@ -1,10 +1,19 @@
-import { useState, useEffect, useRef, memo, useCallback, useMemo, type CSSProperties } from 'react';
+import {
+  useState,
+  useEffect,
+  useRef,
+  memo,
+  useCallback,
+  useMemo,
+  lazy,
+  Suspense,
+  type CSSProperties,
+} from 'react';
 import { Site } from '../API/http';
 import { GroupWithSites } from '../types';
-import SiteSettingsModal from './SiteSettingsModal';
 import ConfirmDialog from './ConfirmDialog';
-import { useSortable } from '@dnd-kit/sortable';
-import { CSS } from '@dnd-kit/utilities';
+
+const SiteSettingsModal = lazy(() => import('./SiteSettingsModal'));
 import {
   Dialog,
   DialogTitle,
@@ -60,6 +69,12 @@ interface SiteCardProps {
   imageCache?: boolean;
   /** 网络访问模式（外网 / 内网） */
   networkMode?: 'external' | 'internal';
+  /** 外部注入的拖拽排序属性（仅在排序模式挂载 SortableSitesGrid 时传入） */
+  dragRef?: (node: HTMLElement | null) => void;
+  dragStyle?: CSSProperties;
+  dragAttributes?: Record<string, unknown>;
+  dragListeners?: Record<string, unknown>;
+  isDragging?: boolean;
 }
 
 const SiteCard = memo(function SiteCard({
@@ -69,7 +84,6 @@ const SiteCard = memo(function SiteCard({
   isEditMode = false,
   viewMode = 'edit',
   canManage: canManageProp,
-  index = 0,
   iconApi,
   groups,
   onMoveGroup,
@@ -80,6 +94,11 @@ const SiteCard = memo(function SiteCard({
   lazyLoadImages = false,
   imageCache = false,
   networkMode = 'external',
+  dragRef,
+  dragStyle: dragStyleProp,
+  dragAttributes,
+  dragListeners,
+  isDragging = false,
 }: SiteCardProps) {
   const [showSettings, setShowSettings] = useState(false);
   const [showMoveDialog, setShowMoveDialog] = useState(false);
@@ -180,20 +199,7 @@ const SiteCard = memo(function SiteCard({
 
   const { position, close, open } = useContextMenu();
 
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: `site-${site.id || index}`,
-    disabled: !isEditMode,
-  });
-
-  const dragStyle: CSSProperties | undefined = isEditMode
-    ? {
-        transform: CSS.Transform.toString(transform),
-        transition,
-        zIndex: isDragging ? 9999 : 'auto',
-        opacity: isDragging ? 0.7 : 1,
-        position: 'relative',
-      }
-    : undefined;
+  const dragStyle: CSSProperties | undefined = isEditMode ? dragStyleProp : undefined;
 
   const canManage = canManageProp ?? viewMode === 'edit';
   const effectiveUrl = useMemo(() => getEffectiveSiteUrl(site, networkMode), [site, networkMode]);
@@ -354,10 +360,10 @@ const SiteCard = memo(function SiteCard({
   return (
     <>
       <div
-        ref={setNodeRef}
+        ref={dragRef}
         className={cardClassName}
         style={dragStyle}
-        {...(isEditMode ? { ...attributes, ...listeners } : {})}
+        {...(isEditMode ? { ...dragAttributes, ...dragListeners } : {})}
         draggable={canManage && !isEditMode && site.id != null}
         onDragStart={(e) => {
           if (!canManage || isEditMode || site.id == null) return;
@@ -495,14 +501,16 @@ const SiteCard = memo(function SiteCard({
       )}
 
       {showSettings && (
-        <SiteSettingsModal
-          site={site}
-          onUpdate={onUpdate}
-          onDelete={onDelete}
-          onClose={() => setShowSettings(false)}
-          groups={groups}
-          iconApi={iconApi}
-        />
+        <Suspense fallback={null}>
+          <SiteSettingsModal
+            site={site}
+            onUpdate={onUpdate}
+            onDelete={onDelete}
+            onClose={() => setShowSettings(false)}
+            groups={groups}
+            iconApi={iconApi}
+          />
+        </Suspense>
       )}
 
       {showDeleteConfirm && (

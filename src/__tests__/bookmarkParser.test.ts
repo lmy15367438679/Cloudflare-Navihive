@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { isBookmarkHtmlContent, parseBookmarkHtml } from '../utils/bookmarkParser';
+import {
+  exportBookmarksToHtml,
+  isBookmarkHtmlContent,
+  parseBookmarkHtml,
+} from '../utils/bookmarkParser';
 
 const SAMPLE_CHROME_HTML = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
 <META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
@@ -40,5 +44,39 @@ describe('bookmark HTML parser', () => {
       is_public: 0,
     });
     expect(parsed.sites.slice(1).map((s) => s.name)).toEqual(['ChatGPT', 'Claude']);
+  });
+
+  it('exports groups and sites to standard Netscape HTML and round-trips cleanly', () => {
+    const html = exportBookmarksToHtml(
+      [
+        {
+          id: 1,
+          name: '开发 & 工具',
+          order_num: 0,
+          sites: [
+            {
+              id: 10,
+              group_id: 1,
+              name: 'GitHub <Code>',
+              url: 'https://github.com/a?x=1&y=2',
+              icon: '',
+              description: '',
+              notes: '',
+              order_num: 0,
+            },
+          ],
+        },
+      ],
+      'My "Nav"'
+    );
+
+    expect(isBookmarkHtmlContent(html)).toBe(true);
+    expect(html).toContain('My &quot;Nav&quot;');
+    const reparsed = parseBookmarkHtml(html);
+    expect(reparsed.groups.map((g) => g.name)).toEqual(['开发 & 工具']);
+    expect(reparsed.sites[0]).toMatchObject({
+      name: 'GitHub <Code>',
+      url: 'https://github.com/a?x=1&y=2',
+    });
   });
 });

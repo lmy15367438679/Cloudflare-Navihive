@@ -20,8 +20,8 @@ import AppsIcon from '@mui/icons-material/Apps';
 import StarIcon from '@mui/icons-material/Star';
 import SearchIcon from '@mui/icons-material/Search';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
-import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
-import ChevronRightIcon from '@mui/icons-material/ChevronRight';
+import PushPinIcon from '@mui/icons-material/PushPin';
+import PushPinOutlinedIcon from '@mui/icons-material/PushPinOutlined';
 import type { Group, Site } from '../../API/http';
 
 interface SidebarProps {
@@ -33,9 +33,11 @@ interface SidebarProps {
   viewMode: 'authenticated' | 'readonly';
   /** 是否处于游客会话（只读浏览公开内容） */
   isGuestMode?: boolean;
-  /** 桌面端是否折叠为窄图标栏 */
-  collapsed?: boolean;
-  onToggleCollapse?: () => void;
+  /** 桌面端是否固定到左侧（false 为边缘自动滑出弹出式） */
+  pinned?: boolean;
+  onTogglePin?: () => void;
+  /** 是否渲染在移动端抽屉中 */
+  isMobileDrawer?: boolean;
   configs: Record<string, string>;
   onGroupClick: (groupId: number) => void;
   onAddGroup: () => void;
@@ -46,7 +48,7 @@ interface SidebarProps {
   onShowAll: () => void;
   /** 展示我的收藏 */
   onShowFavorites?: () => void;
-  /** 移动端完成选择后关闭抽屉 */
+  /** 选中后收起弹出侧栏 / 移动端抽屉 */
   onSidebarCollapse?: () => void;
   /** 支持把站点卡片拖拽到侧栏分组 */
   canDropSite?: boolean;
@@ -61,8 +63,9 @@ const Sidebar = memo(function Sidebar({
   isAuthenticated,
   viewMode,
   isGuestMode = false,
-  collapsed = false,
-  onToggleCollapse,
+  pinned = false,
+  onTogglePin,
+  isMobileDrawer = false,
   configs,
   onGroupClick,
   onAddGroup,
@@ -97,8 +100,8 @@ const Sidebar = memo(function Sidebar({
         position: 'relative',
         width: '100%',
         height: '100%',
-        bgcolor: 'color-mix(in srgb, var(--color-surface) 90%, transparent)',
-        backdropFilter: 'blur(16px)',
+        bgcolor: 'color-mix(in srgb, var(--color-surface) 92%, transparent)',
+        backdropFilter: 'blur(18px)',
         borderRight: '1px solid var(--color-border)',
         display: 'flex',
         flexDirection: 'column',
@@ -107,14 +110,12 @@ const Sidebar = memo(function Sidebar({
       <Box
         sx={{
           minHeight: 72,
-          px: collapsed ? 1 : 2,
+          px: 2,
           display: 'flex',
           alignItems: 'center',
-          justifyContent: collapsed ? 'center' : 'space-between',
-          gap: collapsed ? 0.5 : 1.25,
+          justifyContent: 'space-between',
+          gap: 1.25,
           borderBottom: '1px solid var(--color-border)',
-          flexDirection: collapsed ? 'column' : 'row',
-          py: collapsed ? 1 : 0,
         }}
       >
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, minWidth: 0 }}>
@@ -137,47 +138,49 @@ const Sidebar = memo(function Sidebar({
           >
             {(configs['site.name'] || 'N').charAt(0).toUpperCase()}
           </Box>
-          {!collapsed && (
-            <Box sx={{ minWidth: 0 }}>
-              <Typography
-                noWrap
-                sx={{
-                  color: 'var(--text-primary)',
-                  fontFamily: 'var(--font-heading)',
-                  fontWeight: 700,
-                  fontSize: '15px',
-                  letterSpacing: '-0.01em',
-                }}
-              >
-                {configs['site.name'] || 'Navihive'}
-              </Typography>
-              <Typography sx={{ color: 'var(--text-tertiary)', fontSize: '11px' }}>
-                {allGroupsPrivate ? '私密目录' : '个人导航目录'}
-              </Typography>
-            </Box>
-          )}
+          <Box sx={{ minWidth: 0 }}>
+            <Typography
+              noWrap
+              sx={{
+                color: 'var(--text-primary)',
+                fontFamily: 'var(--font-heading)',
+                fontWeight: 700,
+                fontSize: '15px',
+                letterSpacing: '-0.01em',
+              }}
+            >
+              {configs['site.name'] || 'Navihive'}
+            </Typography>
+            <Typography sx={{ color: 'var(--text-tertiary)', fontSize: '11px' }}>
+              {allGroupsPrivate ? '私密目录' : '个人导航目录'}
+            </Typography>
+          </Box>
         </Box>
-        {onToggleCollapse && (
-          <Tooltip title={collapsed ? '展开侧边栏' : '收起侧边栏'} placement='right'>
+
+        {!isMobileDrawer && onTogglePin && (
+          <Tooltip
+            title={pinned ? '取消固定（改为边缘自动滑出）' : '固定侧边栏到左侧'}
+            placement='right'
+          >
             <IconButton
               size='small'
-              onClick={onToggleCollapse}
-              aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
+              onClick={onTogglePin}
+              aria-label={pinned ? '取消固定侧边栏' : '固定侧边栏'}
               sx={{
-                display: { xs: 'none', md: 'inline-flex' },
-                color: 'var(--text-tertiary)',
-                width: 28,
-                height: 28,
+                color: pinned ? 'var(--color-accent)' : 'var(--text-tertiary)',
+                bgcolor: pinned ? 'var(--color-accent-dim)' : 'transparent',
+                width: 30,
+                height: 30,
                 '&:hover': {
-                  color: 'var(--text-primary)',
-                  bgcolor: 'var(--color-card-hover)',
+                  color: 'var(--color-accent)',
+                  bgcolor: 'var(--color-accent-dim)',
                 },
               }}
             >
-              {collapsed ? (
-                <ChevronRightIcon sx={{ fontSize: 18 }} />
+              {pinned ? (
+                <PushPinIcon sx={{ fontSize: 16 }} />
               ) : (
-                <ChevronLeftIcon sx={{ fontSize: 18 }} />
+                <PushPinOutlinedIcon sx={{ fontSize: 16 }} />
               )}
             </IconButton>
           </Tooltip>
@@ -186,83 +189,56 @@ const Sidebar = memo(function Sidebar({
 
       {/* 居中 Command Palette 搜索入口条 */}
       {showSearchBox && (
-        <Box sx={{ p: collapsed ? 1 : 1.5, display: 'flex', justifyContent: 'center' }}>
-          {collapsed ? (
-            <Tooltip title={`搜索站点或分组 (${isMac ? '⌘K' : 'Ctrl K'})`} placement='right'>
-              <IconButton
-                onClick={() => {
-                  onSidebarCollapse?.();
-                  onOpenSearch();
-                }}
-                aria-label='打开搜索面板'
-                sx={{
-                  width: 42,
-                  height: 40,
-                  borderRadius: 'var(--radius-md)',
-                  bgcolor: 'var(--color-card)',
-                  border: '1px solid var(--color-border)',
-                  color: 'var(--text-secondary)',
-                  '&:hover': {
-                    bgcolor: 'var(--color-card-hover)',
-                    borderColor: 'var(--color-border-strong)',
-                    color: 'var(--text-primary)',
-                  },
-                }}
-              >
-                <SearchIcon sx={{ fontSize: 18 }} />
-              </IconButton>
-            </Tooltip>
-          ) : (
-            <ButtonBase
-              onClick={() => {
-                onSidebarCollapse?.();
-                onOpenSearch();
-              }}
-              aria-label='打开搜索面板'
+        <Box sx={{ p: 1.5 }}>
+          <ButtonBase
+            onClick={() => {
+              onSidebarCollapse?.();
+              onOpenSearch();
+            }}
+            aria-label='打开搜索面板'
+            sx={{
+              width: '100%',
+              px: 1.5,
+              py: 1,
+              borderRadius: 'var(--radius-md)',
+              bgcolor: 'var(--color-card)',
+              border: '1px solid var(--color-border)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 1,
+              color: 'var(--text-tertiary)',
+              transition: 'border-color 150ms ease, background-color 150ms ease',
+              '&:hover': {
+                bgcolor: 'var(--color-card-hover)',
+                borderColor: 'var(--color-border-strong)',
+                color: 'var(--text-secondary)',
+              },
+            }}
+          >
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
+              <SearchIcon sx={{ fontSize: 17, flexShrink: 0 }} />
+              <Typography variant='body2' noWrap sx={{ fontSize: '13px', color: 'inherit' }}>
+                搜索站点或分组…
+              </Typography>
+            </Box>
+            <Box
+              component='kbd'
               sx={{
-                width: '100%',
-                px: 1.5,
-                py: 1,
-                borderRadius: 'var(--radius-md)',
-                bgcolor: 'var(--color-card)',
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                fontSize: '11px',
+                px: 0.75,
+                py: 0.15,
+                borderRadius: '5px',
+                bgcolor: 'var(--color-surface)',
                 border: '1px solid var(--color-border)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 1,
                 color: 'var(--text-tertiary)',
-                transition: 'border-color 150ms ease, background-color 150ms ease',
-                '&:hover': {
-                  bgcolor: 'var(--color-card-hover)',
-                  borderColor: 'var(--color-border-strong)',
-                  color: 'var(--text-secondary)',
-                },
+                flexShrink: 0,
               }}
             >
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
-                <SearchIcon sx={{ fontSize: 17, flexShrink: 0 }} />
-                <Typography variant='body2' noWrap sx={{ fontSize: '13px', color: 'inherit' }}>
-                  搜索站点或分组…
-                </Typography>
-              </Box>
-              <Box
-                component='kbd'
-                sx={{
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                  fontSize: '11px',
-                  px: 0.75,
-                  py: 0.15,
-                  borderRadius: '5px',
-                  bgcolor: 'var(--color-surface)',
-                  border: '1px solid var(--color-border)',
-                  color: 'var(--text-tertiary)',
-                  flexShrink: 0,
-                }}
-              >
-                {isMac ? '⌘K' : 'Ctrl K'}
-              </Box>
-            </ButtonBase>
-          )}
+              {isMac ? '⌘K' : 'Ctrl K'}
+            </Box>
+          </ButtonBase>
         </Box>
       )}
 
@@ -271,21 +247,65 @@ const Sidebar = memo(function Sidebar({
       {/* 分组列表 */}
       <Box sx={{ flex: 1, overflowY: 'auto', px: 0.5 }}>
         <List dense>
-          <Tooltip title={collapsed ? '全部站点' : ''} placement='right'>
+          <ListItemButton
+            onClick={() => {
+              onShowAll();
+              onSidebarCollapse?.();
+            }}
+            selected={activeGroupId === null && !isFavoritesView}
+            sx={{
+              position: 'relative',
+              borderRadius: 'var(--radius-md)',
+              mx: 0.5,
+              mb: 0.25,
+              minHeight: 42,
+              '&.Mui-selected': {
+                bgcolor: 'var(--color-accent-dim)',
+                color: 'var(--color-accent)',
+                '&::before': {
+                  content: '""',
+                  position: 'absolute',
+                  left: 0,
+                  top: 8,
+                  bottom: 8,
+                  width: 3,
+                  borderRadius: '0 3px 3px 0',
+                  bgcolor: 'var(--color-accent)',
+                },
+                '&:hover': {
+                  bgcolor: 'var(--color-accent-dim)',
+                },
+              },
+            }}
+          >
+            <ListItemIcon sx={{ minWidth: 32, color: 'inherit' }}>
+              <AppsIcon fontSize='small' />
+            </ListItemIcon>
+            <ListItemText
+              primary='全部站点'
+              primaryTypographyProps={{
+                fontFamily: 'var(--font-heading)',
+                fontSize: '14px',
+                fontWeight: 500,
+                noWrap: true,
+              }}
+            />
+          </ListItemButton>
+
+          {/* 我的收藏虚拟分组：有收藏时提供跨组聚合入口 */}
+          {favoriteCount > 0 && onShowFavorites && (
             <ListItemButton
               onClick={() => {
-                onShowAll();
+                onShowFavorites();
                 onSidebarCollapse?.();
               }}
-              selected={activeGroupId === null && !isFavoritesView}
+              selected={isFavoritesView}
               sx={{
                 position: 'relative',
                 borderRadius: 'var(--radius-md)',
                 mx: 0.5,
                 mb: 0.25,
                 minHeight: 42,
-                justifyContent: collapsed ? 'center' : 'flex-start',
-                px: collapsed ? 1 : 2,
                 '&.Mui-selected': {
                   bgcolor: 'var(--color-accent-dim)',
                   color: 'var(--color-accent)',
@@ -306,119 +326,50 @@ const Sidebar = memo(function Sidebar({
               }}
             >
               <ListItemIcon
-                sx={{
-                  minWidth: collapsed ? 0 : 32,
-                  color: 'inherit',
-                  justifyContent: 'center',
-                }}
+                sx={{ minWidth: 32, color: isFavoritesView ? 'inherit' : 'var(--color-warning)' }}
               >
-                <AppsIcon fontSize='small' />
+                <StarIcon fontSize='small' />
               </ListItemIcon>
-              {!collapsed && (
-                <ListItemText
-                  primary='全部站点'
-                  primaryTypographyProps={{
-                    fontFamily: 'var(--font-heading)',
-                    fontSize: '14px',
-                    fontWeight: 500,
-                    noWrap: true,
-                  }}
-                />
-              )}
-            </ListItemButton>
-          </Tooltip>
-
-          {/* 我的收藏虚拟分组：有收藏时提供跨组聚合入口 */}
-          {favoriteCount > 0 && onShowFavorites && (
-            <Tooltip title={collapsed ? `我的收藏 (${favoriteCount})` : ''} placement='right'>
-              <ListItemButton
-                onClick={() => {
-                  onShowFavorites();
-                  onSidebarCollapse?.();
+              <ListItemText
+                primary='我的收藏'
+                primaryTypographyProps={{
+                  fontFamily: 'var(--font-heading)',
+                  fontSize: '14px',
+                  fontWeight: 500,
+                  noWrap: true,
                 }}
-                selected={isFavoritesView}
+              />
+              <Typography
+                variant='caption'
+                className='tabular-nums'
                 sx={{
-                  position: 'relative',
-                  borderRadius: 'var(--radius-md)',
-                  mx: 0.5,
-                  mb: 0.25,
-                  minHeight: 42,
-                  justifyContent: collapsed ? 'center' : 'flex-start',
-                  px: collapsed ? 1 : 2,
-                  '&.Mui-selected': {
-                    bgcolor: 'var(--color-accent-dim)',
-                    color: 'var(--color-accent)',
-                    '&::before': {
-                      content: '""',
-                      position: 'absolute',
-                      left: 0,
-                      top: 8,
-                      bottom: 8,
-                      width: 3,
-                      borderRadius: '0 3px 3px 0',
-                      bgcolor: 'var(--color-accent)',
-                    },
-                    '&:hover': {
-                      bgcolor: 'var(--color-accent-dim)',
-                    },
-                  },
+                  fontFamily: 'var(--font-body)',
+                  color: 'var(--text-secondary)',
+                  fontSize: '11px',
+                  bgcolor: 'var(--color-border)',
+                  px: 0.75,
+                  py: 0.25,
+                  borderRadius: '10px',
+                  minWidth: 22,
+                  textAlign: 'center',
+                  fontWeight: 500,
                 }}
               >
-                <ListItemIcon
-                  sx={{
-                    minWidth: collapsed ? 0 : 32,
-                    color: isFavoritesView ? 'inherit' : 'var(--color-warning)',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <StarIcon fontSize='small' />
-                </ListItemIcon>
-                {!collapsed && (
-                  <>
-                    <ListItemText
-                      primary='我的收藏'
-                      primaryTypographyProps={{
-                        fontFamily: 'var(--font-heading)',
-                        fontSize: '14px',
-                        fontWeight: 500,
-                        noWrap: true,
-                      }}
-                    />
-                    <Typography
-                      variant='caption'
-                      className='tabular-nums'
-                      sx={{
-                        fontFamily: 'var(--font-body)',
-                        color: 'var(--text-secondary)',
-                        fontSize: '11px',
-                        bgcolor: 'var(--color-border)',
-                        px: 0.75,
-                        py: 0.25,
-                        borderRadius: '10px',
-                        minWidth: 22,
-                        textAlign: 'center',
-                        fontWeight: 500,
-                      }}
-                    >
-                      {favoriteCount}
-                    </Typography>
-                  </>
-                )}
-              </ListItemButton>
-            </Tooltip>
+                {favoriteCount}
+              </Typography>
+            </ListItemButton>
           )}
 
           {groups.map((group) => {
             const isSelected = !isFavoritesView && activeGroupId === group.id;
             const isDragTarget = canDropSite && dragOverGroupId === group.id;
             const siteCount = (group as Group & { sites?: Site[] }).sites?.length || 0;
-            const tooltipTitle = collapsed
-              ? `${group.name} (${siteCount})`
-              : group.name.length > 12
-                ? group.name
-                : '';
             return (
-              <Tooltip key={group.id} title={tooltipTitle} placement='right'>
+              <Tooltip
+                key={group.id}
+                title={group.name.length > 12 ? group.name : ''}
+                placement='right'
+              >
                 <ListItemButton
                   onClick={() => {
                     onGroupClick(group.id as number);
@@ -452,8 +403,6 @@ const Sidebar = memo(function Sidebar({
                     mx: 0.5,
                     mb: 0.25,
                     minHeight: 42,
-                    justifyContent: collapsed ? 'center' : 'flex-start',
-                    px: collapsed ? 1 : 2,
                     outline: isDragTarget ? '2px dashed var(--color-accent)' : 'none',
                     bgcolor: isDragTarget ? 'var(--color-accent-dim)' : undefined,
                     '&.Mui-selected': {
@@ -477,9 +426,8 @@ const Sidebar = memo(function Sidebar({
                 >
                   <ListItemIcon
                     sx={{
-                      minWidth: collapsed ? 0 : 32,
+                      minWidth: 32,
                       color: isSelected ? 'var(--color-accent)' : 'var(--text-tertiary)',
-                      justifyContent: 'center',
                     }}
                   >
                     {group.icon ? (
@@ -490,56 +438,50 @@ const Sidebar = memo(function Sidebar({
                       <FolderOutlinedIcon fontSize='small' />
                     )}
                   </ListItemIcon>
-                  {!collapsed && (
-                    <>
-                      <ListItemText
-                        primary={
-                          <Box
-                            sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0 }}
-                          >
-                            <Typography
-                              noWrap
-                              sx={{
-                                fontFamily: 'var(--font-heading)',
-                                fontSize: '14px',
-                                fontWeight: 500,
-                              }}
-                            >
-                              {group.name}
-                            </Typography>
-                            {isAuthenticated && !allGroupsPrivate && group.is_public === 0 && (
-                              <LockOutlinedIcon
-                                sx={{
-                                  fontSize: 12,
-                                  color: 'var(--text-tertiary)',
-                                  opacity: 0.55,
-                                  flexShrink: 0,
-                                }}
-                              />
-                            )}
-                          </Box>
-                        }
-                      />
-                      <Typography
-                        variant='caption'
-                        className='tabular-nums'
-                        sx={{
-                          fontFamily: 'var(--font-body)',
-                          color: 'var(--text-secondary)',
-                          fontSize: '11px',
-                          bgcolor: 'var(--color-border)',
-                          px: 0.75,
-                          py: 0.25,
-                          borderRadius: '10px',
-                          minWidth: 22,
-                          textAlign: 'center',
-                          fontWeight: 500,
-                        }}
-                      >
-                        {siteCount}
-                      </Typography>
-                    </>
-                  )}
+                  <ListItemText
+                    primary={
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0 }}>
+                        <Typography
+                          noWrap
+                          sx={{
+                            fontFamily: 'var(--font-heading)',
+                            fontSize: '14px',
+                            fontWeight: 500,
+                          }}
+                        >
+                          {group.name}
+                        </Typography>
+                        {isAuthenticated && !allGroupsPrivate && group.is_public === 0 && (
+                          <LockOutlinedIcon
+                            sx={{
+                              fontSize: 12,
+                              color: 'var(--text-tertiary)',
+                              opacity: 0.55,
+                              flexShrink: 0,
+                            }}
+                          />
+                        )}
+                      </Box>
+                    }
+                  />
+                  <Typography
+                    variant='caption'
+                    className='tabular-nums'
+                    sx={{
+                      fontFamily: 'var(--font-body)',
+                      color: 'var(--text-secondary)',
+                      fontSize: '11px',
+                      bgcolor: 'var(--color-border)',
+                      px: 0.75,
+                      py: 0.25,
+                      borderRadius: '10px',
+                      minWidth: 22,
+                      textAlign: 'center',
+                      fontWeight: 500,
+                    }}
+                  >
+                    {siteCount}
+                  </Typography>
                 </ListItemButton>
               </Tooltip>
             );
@@ -551,82 +493,62 @@ const Sidebar = memo(function Sidebar({
       <Divider sx={{ borderColor: 'var(--color-border)' }} />
       <Box sx={{ p: 1 }}>
         {isAuthenticated && (
-          <Tooltip title={collapsed ? '新增分组' : ''} placement='right'>
-            <ListItemButton
-              onClick={() => {
-                onSidebarCollapse?.();
-                onAddGroup();
+          <ListItemButton
+            onClick={() => {
+              onSidebarCollapse?.();
+              onAddGroup();
+            }}
+            sx={{
+              borderRadius: 'var(--radius-md)',
+              mb: 0.5,
+              color: 'var(--color-accent)',
+              '&:hover': { bgcolor: 'var(--color-accent-dim)' },
+            }}
+          >
+            <ListItemIcon sx={{ minWidth: 32, color: 'inherit' }}>
+              <AddIcon fontSize='small' />
+            </ListItemIcon>
+            <ListItemText
+              primary='新增分组'
+              primaryTypographyProps={{
+                fontFamily: 'var(--font-heading)',
+                fontSize: '14px',
+                fontWeight: 500,
               }}
-              sx={{
-                borderRadius: 'var(--radius-md)',
-                mb: 0.5,
-                justifyContent: collapsed ? 'center' : 'flex-start',
-                px: collapsed ? 1 : 2,
-                color: 'var(--color-accent)',
-                '&:hover': { bgcolor: 'var(--color-accent-dim)' },
-              }}
-            >
-              <ListItemIcon
-                sx={{ minWidth: collapsed ? 0 : 32, color: 'inherit', justifyContent: 'center' }}
-              >
-                <AddIcon fontSize='small' />
-              </ListItemIcon>
-              {!collapsed && (
-                <ListItemText
-                  primary='新增分组'
-                  primaryTypographyProps={{
-                    fontFamily: 'var(--font-heading)',
-                    fontSize: '14px',
-                    fontWeight: 500,
-                  }}
-                />
-              )}
-            </ListItemButton>
-          </Tooltip>
+            />
+          </ListItemButton>
         )}
 
         {isAuthenticated && (
-          <Tooltip title={collapsed ? '个性化设置' : ''} placement='right'>
-            <ListItemButton
-              onClick={() => {
-                onSidebarCollapse?.();
-                onOpenSettings();
+          <ListItemButton
+            onClick={() => {
+              onSidebarCollapse?.();
+              onOpenSettings();
+            }}
+            sx={{
+              borderRadius: 'var(--radius-md)',
+              mb: 0.5,
+              '&:hover': { bgcolor: 'var(--color-card-hover)' },
+            }}
+          >
+            <ListItemIcon sx={{ minWidth: 32, color: 'var(--text-secondary)' }}>
+              <SettingsIcon fontSize='small' />
+            </ListItemIcon>
+            <ListItemText
+              primary='个性化设置'
+              primaryTypographyProps={{
+                fontFamily: 'var(--font-heading)',
+                fontSize: '14px',
+                fontWeight: 500,
+                color: 'var(--text-secondary)',
               }}
-              sx={{
-                borderRadius: 'var(--radius-md)',
-                mb: 0.5,
-                justifyContent: collapsed ? 'center' : 'flex-start',
-                px: collapsed ? 1 : 2,
-                '&:hover': { bgcolor: 'var(--color-card-hover)' },
-              }}
-            >
-              <ListItemIcon
-                sx={{
-                  minWidth: collapsed ? 0 : 32,
-                  color: 'var(--text-secondary)',
-                  justifyContent: 'center',
-                }}
-              >
-                <SettingsIcon fontSize='small' />
-              </ListItemIcon>
-              {!collapsed && (
-                <ListItemText
-                  primary='个性化设置'
-                  primaryTypographyProps={{
-                    fontFamily: 'var(--font-heading)',
-                    fontSize: '14px',
-                    fontWeight: 500,
-                    color: 'var(--text-secondary)',
-                  }}
-                />
-              )}
-            </ListItemButton>
-          </Tooltip>
+            />
+          </ListItemButton>
         )}
 
         {viewMode === 'readonly' ? (
           <>
-            {isGuestMode && !collapsed && (
+            {isGuestMode && (
               <Box
                 sx={{
                   px: 1,
@@ -643,71 +565,48 @@ const Sidebar = memo(function Sidebar({
                 游客模式 · 仅浏览公开内容
               </Box>
             )}
-            <Tooltip
-              title={collapsed ? (isGuestMode ? '登录管理员' : '管理员登录') : ''}
-              placement='right'
-            >
-              <ListItemButton
-                onClick={onLogout}
-                sx={{
-                  borderRadius: 'var(--radius-md)',
-                  justifyContent: collapsed ? 'center' : 'flex-start',
-                  px: collapsed ? 1 : 2,
-                  '&:hover': { bgcolor: 'var(--color-card-hover)' },
-                }}
-              >
-                <ListItemIcon
-                  sx={{
-                    minWidth: collapsed ? 0 : 32,
-                    color: 'var(--text-secondary)',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <LoginIcon fontSize='small' />
-                </ListItemIcon>
-                {!collapsed && (
-                  <ListItemText
-                    primary={isGuestMode ? '登录管理员' : '管理员登录'}
-                    primaryTypographyProps={{
-                      fontFamily: 'var(--font-heading)',
-                      fontSize: '14px',
-                      fontWeight: 500,
-                      color: 'var(--text-secondary)',
-                    }}
-                  />
-                )}
-              </ListItemButton>
-            </Tooltip>
-          </>
-        ) : (
-          <Tooltip title={collapsed ? '退出登录' : ''} placement='right'>
             <ListItemButton
               onClick={onLogout}
               sx={{
                 borderRadius: 'var(--radius-md)',
-                justifyContent: collapsed ? 'center' : 'flex-start',
-                px: collapsed ? 1 : 2,
-                color: 'var(--color-destructive)',
-                '&:hover': { bgcolor: 'var(--color-destructive-dim)' },
+                '&:hover': { bgcolor: 'var(--color-card-hover)' },
               }}
             >
-              <ListItemIcon
-                sx={{ minWidth: collapsed ? 0 : 32, color: 'inherit', justifyContent: 'center' }}
-              >
-                <LogoutIcon fontSize='small' />
+              <ListItemIcon sx={{ minWidth: 32, color: 'var(--text-secondary)' }}>
+                <LoginIcon fontSize='small' />
               </ListItemIcon>
-              {!collapsed && (
-                <ListItemText
-                  primary='退出登录'
-                  primaryTypographyProps={{
-                    fontFamily: 'var(--font-heading)',
-                    fontSize: '14px',
-                    fontWeight: 500,
-                  }}
-                />
-              )}
+              <ListItemText
+                primary={isGuestMode ? '登录管理员' : '管理员登录'}
+                primaryTypographyProps={{
+                  fontFamily: 'var(--font-heading)',
+                  fontSize: '14px',
+                  fontWeight: 500,
+                  color: 'var(--text-secondary)',
+                }}
+              />
             </ListItemButton>
-          </Tooltip>
+          </>
+        ) : (
+          <ListItemButton
+            onClick={onLogout}
+            sx={{
+              borderRadius: 'var(--radius-md)',
+              color: 'var(--color-destructive)',
+              '&:hover': { bgcolor: 'var(--color-destructive-dim)' },
+            }}
+          >
+            <ListItemIcon sx={{ minWidth: 32, color: 'inherit' }}>
+              <LogoutIcon fontSize='small' />
+            </ListItemIcon>
+            <ListItemText
+              primary='退出登录'
+              primaryTypographyProps={{
+                fontFamily: 'var(--font-heading)',
+                fontSize: '14px',
+                fontWeight: 500,
+              }}
+            />
+          </ListItemButton>
         )}
       </Box>
     </Box>

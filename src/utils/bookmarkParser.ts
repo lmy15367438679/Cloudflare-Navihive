@@ -1,4 +1,4 @@
-import type { ExportData, Group, Site } from '../API/http';
+import type { ExportData, Group, GroupWithSites, Site } from '../API/http';
 
 const GENERIC_ROOT_FOLDERS = new Set([
   '书签栏',
@@ -154,4 +154,48 @@ export function parseBookmarkHtml(html: string, options?: { isPublic?: 0 | 1 }):
     sites,
     configs: {},
   };
+}
+
+function escapeHtmlAttr(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * 将分组与站点导出为通用浏览器 Netscape HTML 书签文件（Chrome / Edge / Safari / Firefox 通用）
+ */
+export function exportBookmarksToHtml(
+  groups: GroupWithSites[],
+  siteTitle: string = 'NaviHive'
+): string {
+  const safeTitle = escapeHtmlAttr(siteTitle || 'NaviHive');
+  const lines: string[] = [
+    '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
+    '<!-- This is an automatically generated file. It will be read and overwritten. DO NOT EDIT! -->',
+    '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
+    `<TITLE>${safeTitle} 书签导出</TITLE>`,
+    `<H1>${safeTitle}</H1>`,
+    '<DL><p>',
+  ];
+
+  for (const group of groups) {
+    lines.push(`    <DT><H3>${escapeHtmlAttr(group.name)}</H3>`);
+    lines.push('    <DL><p>');
+    for (const site of group.sites || []) {
+      const iconAttr =
+        site.icon && site.icon.startsWith('data:image/')
+          ? ` ICON="${escapeHtmlAttr(site.icon)}"`
+          : '';
+      lines.push(
+        `        <DT><A HREF="${escapeHtmlAttr(site.url)}"${iconAttr}>${escapeHtmlAttr(site.name)}</A>`
+      );
+    }
+    lines.push('    </DL><p>');
+  }
+
+  lines.push('</DL><p>');
+  return lines.join('\n');
 }

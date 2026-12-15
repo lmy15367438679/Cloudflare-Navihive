@@ -33,6 +33,7 @@ interface TopBarProps {
   onOpenSearch?: () => void;
   onToggleTheme: () => void;
   onOpenExport: () => void;
+  onExportHtml?: () => void;
   onOpenImport: () => void;
   onOpenLinkChecker: () => void;
   onOpenBookmarklet: () => void;
@@ -54,6 +55,10 @@ interface TopBarProps {
   hasAnyInternalUrl?: boolean;
   /** 切换公网/内网访问 */
   onToggleNetworkMode?: () => void;
+  /** 桌面端侧边栏是否已固定 */
+  sidebarPinned?: boolean;
+  /** 桌面端切换弹出式侧边栏 */
+  onDesktopSidebarToggle?: () => void;
 }
 
 export default function TopBar({
@@ -67,6 +72,7 @@ export default function TopBar({
   onOpenSearch,
   onToggleTheme,
   onOpenExport,
+  onExportHtml,
   onOpenImport,
   onOpenLinkChecker,
   onOpenBookmarklet,
@@ -81,6 +87,8 @@ export default function TopBar({
   networkMode = 'external',
   hasAnyInternalUrl = false,
   onToggleNetworkMode,
+  sidebarPinned = false,
+  onDesktopSidebarToggle,
 }: TopBarProps) {
   const [menuAnchor, setMenuAnchor] = useState<null | HTMLElement>(null);
 
@@ -111,13 +119,33 @@ export default function TopBar({
           <MenuIcon fontSize='small' />
         </IconButton>
 
-        {/* 移动端显示站点标题；桌面端侧栏已展示站点名，此处展示当前视图上下文避免重复 */}
+        {!sidebarPinned && onDesktopSidebarToggle && (
+          <Tooltip title='打开侧边栏（也可将鼠标移至屏幕左边缘）'>
+            <IconButton
+              size='small'
+              onClick={onDesktopSidebarToggle}
+              aria-label='打开侧边栏'
+              sx={{
+                display: { xs: 'none', md: 'inline-flex' },
+                color: 'var(--text-secondary)',
+                '&:hover': {
+                  color: 'var(--color-accent)',
+                  bgcolor: 'var(--color-accent-dim)',
+                },
+              }}
+            >
+              <MenuIcon fontSize='small' />
+            </IconButton>
+          </Tooltip>
+        )}
+
+        {/* 移动端显示站点标题；桌面端侧栏未固定时一并显示站点名称 + 当前视图 */}
         <Typography
           variant='h6'
           component='span'
           noWrap
           sx={{
-            display: { xs: 'inline', md: 'none' },
+            display: { xs: 'inline', md: !sidebarPinned ? 'inline' : 'none' },
             fontFamily: 'var(--font-heading)',
             fontWeight: 600,
             fontSize: '14px',
@@ -140,7 +168,7 @@ export default function TopBar({
             color: 'var(--text-secondary)',
           }}
         >
-          {viewLabel || '全部站点'}
+          {!sidebarPinned ? `/ ${viewLabel || '全部站点'}` : viewLabel || '全部站点'}
         </Typography>
 
         {isGuestMode && (
@@ -218,21 +246,16 @@ export default function TopBar({
               size='small'
               variant={networkMode === 'internal' ? 'contained' : 'outlined'}
               onClick={onToggleNetworkMode}
-              startIcon={
-                networkMode === 'internal' ? (
-                  <HomeWorkOutlinedIcon sx={{ fontSize: 15 }} />
-                ) : (
-                  <PublicIcon sx={{ fontSize: 15 }} />
-                )
-              }
+              aria-label={networkMode === 'internal' ? '切换为外网地址' : '切换为内网地址'}
               sx={{
                 minWidth: 'auto',
-                px: { xs: 1, sm: 1.25 },
+                px: { xs: 0.9, sm: 1.25 },
                 py: 0.4,
                 minHeight: 30,
                 borderRadius: 'var(--radius-full)',
                 fontSize: '12px',
                 fontWeight: 600,
+                gap: { xs: 0, sm: 0.5 },
                 ...(networkMode === 'internal'
                   ? {
                       bgcolor: 'var(--color-info)',
@@ -250,7 +273,14 @@ export default function TopBar({
                     }),
               }}
             >
-              {networkMode === 'internal' ? '内网' : '外网'}
+              {networkMode === 'internal' ? (
+                <HomeWorkOutlinedIcon sx={{ fontSize: 15 }} />
+              ) : (
+                <PublicIcon sx={{ fontSize: 15 }} />
+              )}
+              <Box component='span' sx={{ display: { xs: 'none', sm: 'inline' } }}>
+                {networkMode === 'internal' ? '内网' : '外网'}
+              </Box>
             </Button>
           </Tooltip>
         )}
@@ -261,21 +291,16 @@ export default function TopBar({
               size='small'
               variant={isEditWorkspace ? 'contained' : 'outlined'}
               onClick={onToggleEditWorkspace}
-              startIcon={
-                isEditWorkspace ? (
-                  <DoneIcon sx={{ fontSize: 15 }} />
-                ) : (
-                  <EditOutlinedIcon sx={{ fontSize: 15 }} />
-                )
-              }
+              aria-label={isEditWorkspace ? '完成编辑' : '管理布局'}
               sx={{
                 minWidth: 'auto',
-                px: { xs: 1, sm: 1.4 },
+                px: { xs: 0.9, sm: 1.4 },
                 py: 0.4,
                 minHeight: 30,
                 borderRadius: 'var(--radius-full)',
                 fontSize: '12px',
                 fontWeight: 600,
+                gap: { xs: 0, sm: 0.5 },
                 ...(isEditWorkspace
                   ? {
                       bgcolor: 'var(--color-accent)',
@@ -294,7 +319,14 @@ export default function TopBar({
                     }),
               }}
             >
-              {isEditWorkspace ? '完成编辑' : '管理布局'}
+              {isEditWorkspace ? (
+                <DoneIcon sx={{ fontSize: 15 }} />
+              ) : (
+                <EditOutlinedIcon sx={{ fontSize: 15 }} />
+              )}
+              <Box component='span' sx={{ display: { xs: 'none', sm: 'inline' } }}>
+                {isEditWorkspace ? '完成编辑' : '管理布局'}
+              </Box>
             </Button>
           </Tooltip>
         )}
@@ -365,8 +397,18 @@ export default function TopBar({
                   onOpenExport();
                 }}
               >
-                <ListItemText>导出数据</ListItemText>
+                <ListItemText>导出 JSON 备份</ListItemText>
               </MenuItem>
+              {onExportHtml && (
+                <MenuItem
+                  onClick={() => {
+                    setMenuAnchor(null);
+                    onExportHtml();
+                  }}
+                >
+                  <ListItemText>导出 HTML 书签</ListItemText>
+                </MenuItem>
+              )}
               <MenuItem
                 onClick={() => {
                   setMenuAnchor(null);

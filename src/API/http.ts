@@ -146,7 +146,7 @@ export interface LoginResponse {
   message?: string;
 }
 
-const SCHEMA_VERSION = '3';
+const SCHEMA_VERSION = '4';
 // 虚拟 bcrypt 哈希，用于用户名不匹配时执行恒定开销校验，防止计时枚举用户名
 const DUMMY_BCRYPT_HASH = '$2a$10$CwTycUXWue0Thq9StjUM0uJ8d7E2b1m6L5F3f0S9y4p2w1c3k8e7W';
 
@@ -239,6 +239,11 @@ export class NavigationAPI {
           }
         }
       }
+
+      // 登录限流表（幂等创建）
+      await this.db.exec(
+        'CREATE TABLE IF NOT EXISTS login_attempts (ip TEXT PRIMARY KEY, count INTEGER NOT NULL DEFAULT 0, reset_at INTEGER NOT NULL);'
+      );
 
       // 补齐关键索引（全部幂等）
       const indexStatements = [
@@ -1129,6 +1134,64 @@ export class NavigationAPI {
     } catch (error) {
       console.error('批量更新站点可见性失败:', error);
       return 0;
+    }
+  }
+
+  // 检查 D1 登录限流状态（失败次数在窗口内未超限则返回 allowed: true）
+  async checkLoginRateLimit(
+    ip: string,
+    maxAttempts = 5
+  ): Promise<{ allowed: boolean; remaining: number; resetAt: number }> {
+    try {
+      const row = await this.db
+        .prepare('SELECT count, reset_at FROM login_attempts WHERE ip = ?')
+        .bind(ip)
+        .first<{ count: number; reset_at: number }>();
+
+      const now = Date.now();
+      if (!row || row.reset_at <= now) {
+        return { allowed: true, remaining: maxAttempts, resetAt: 0 };
+      }
+
+      const remaining = Math.max(0, maxAttempts - row.count);
+      return {
+        allowed: row.count < maxAttempts,
+        remaining,
+        resetAt: row.reset_at,
+      };
+    } catch (error) {
+      // D1 不可用时降级为允许，由上层内存限流器兜底
+      console.warn('检查 D1 登录限流失败，降级使用内存限流:', error);
+      return { allowed: true, remaining: maxAttempts, resetAt: 0 };
+    }
+  }
+
+  // 记录一次失败登录尝试（窗口过期则自动重置计数）
+  async recordFailedLoginAttempt(ip: string, windowMs = 15 * 60 * 1000): Promise<void> {
+    try {
+      const now = Date.now();
+      const newResetAt = now + windowMs;
+      await this.db
+        .prepare(
+          `INSERT INTO login_attempts (ip, count, reset_at)
+           VALUES (?, 1, ?)
+           ON CONFLICT(ip) DO UPDATE SET
+             count = CASE WHEN login_attempts.reset_at <= ? THEN 1 ELSE login_attempts.count + 1 END,
+             reset_at = CASE WHEN login_attempts.reset_at <= ? THEN ? ELSE login_attempts.reset_at END`
+        )
+        .bind(ip, newResetAt, now, now, newResetAt)
+        .run();
+    } catch (error) {
+      console.warn('记录 D1 登录失败次数异常:', error);
+    }
+  }
+
+  // 登录成功后清理 D1 登录限流记录
+  async resetLoginRateLimit(ip: string): Promise<void> {
+    try {
+      await this.db.prepare('DELETE FROM login_attempts WHERE ip = ?').bind(ip).run();
+    } catch (error) {
+      console.warn('重置 D1 登录限流记录异常:', error);
     }
   }
 }

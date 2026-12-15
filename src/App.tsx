@@ -3,36 +3,39 @@ import { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } fro
 import { NavigationClient } from './API/client';
 import { MockNavigationClient } from './API/mock';
 import { Site } from './API/http';
-import { GroupWithSites } from './types';
+import type { GroupDragProps, GroupWithSites } from './types';
 import GroupCard from './components/GroupCard';
 import SiteCard from './components/SiteCard';
 import VirtualizedGroupList, {
   VirtualizedGroupListHandle,
 } from './components/VirtualizedGroupList';
-import LoginForm from './components/LoginForm';
 import LoadingSkeleton from './components/LoadingSkeleton';
 import EmptyState from './components/EmptyState';
-import SearchDialog from './components/SearchDialog';
-import AddGroupDialog from './components/AddGroupDialog';
-import AddSiteDialog from './components/AddSiteDialog';
-import ImportDataDialog from './components/ImportDataDialog';
-import ShortcutsDialog from './components/ShortcutsDialog';
-import SiteSettingsModal from './components/SiteSettingsModal';
+import WorkspaceHeader from './components/WorkspaceHeader';
 import { sanitizeCSS, isSecureUrl, extractDomain } from './utils/url';
 import { SearchResultItem } from './utils/search';
 import { useAuth, type BootstrapPayload } from './hooks/useAuth';
 import { useData } from './hooks/useData';
+import { useWorkspacePreferences } from './hooks/useWorkspacePreferences';
+import { useCloudFavorites } from './hooks/useCloudFavorites';
 import { useSearchShortcut } from './hooks/useSearchShortcut';
 import { readLastScope, readSnapshot, writeSnapshot } from './utils/cache';
 import { getRecentSiteIds } from './utils/recent';
-import type { ThemePreference } from './components/ThemeToggle';
 import AppLayout from './components/Layout/AppLayout';
 import Sidebar from './components/Layout/Sidebar';
 import TopBar from './components/Layout/TopBar';
 import QuickAccessBar from './components/QuickAccessBar';
 import './App.css';
 
-// 按需懒加载低频管理弹窗与诊断浮层，减小首屏 JS 体积
+// 按需懒加载：拖拽排序器、登录页、搜索面板及各类编辑/管理弹窗，彻底从首屏主包剥离
+const SortableGroupList = lazy(() => import('./components/SortableGroupList'));
+const LoginForm = lazy(() => import('./components/LoginForm'));
+const SearchDialog = lazy(() => import('./components/SearchDialog'));
+const AddGroupDialog = lazy(() => import('./components/AddGroupDialog'));
+const AddSiteDialog = lazy(() => import('./components/AddSiteDialog'));
+const ImportDataDialog = lazy(() => import('./components/ImportDataDialog'));
+const ShortcutsDialog = lazy(() => import('./components/ShortcutsDialog'));
+const SiteSettingsModal = lazy(() => import('./components/SiteSettingsModal'));
 const LinkChecker = lazy(() => import('./components/NewFeatures/LinkChecker'));
 const BookmarkletGuide = lazy(() => import('./components/NewFeatures/BookmarkletGuide'));
 const BookmarkletAddPanel = lazy(() => import('./components/NewFeatures/BookmarkletAddPanel'));
@@ -40,22 +43,7 @@ const BatchMoveDialog = lazy(() => import('./components/NewFeatures/BatchMoveDia
 const EnhancedSettings = lazy(() => import('./components/NewFeatures/EnhancedSettings'));
 const PerformanceMonitor = lazy(() => import('./components/PerformanceMonitor'));
 const DebugLog = lazy(() => import('./components/NewFeatures/DebugLog'));
-import {
-  DndContext,
-  closestCenter,
-  KeyboardSensor,
-  PointerSensor,
-  TouchSensor,
-  useSensor,
-  useSensors,
-  DragEndEvent,
-} from '@dnd-kit/core';
-import {
-  arrayMove,
-  SortableContext,
-  sortableKeyboardCoordinates,
-  verticalListSortingStrategy,
-} from '@dnd-kit/sortable';
+
 // Material UI 导入
 import { createAppTheme } from './theme/theme';
 import { getThemePreset } from './theme/tokens';
@@ -71,18 +59,8 @@ import {
   CssBaseline,
   IconButton,
   Snackbar,
-  ToggleButtonGroup,
-  ToggleButton,
-  Tooltip,
 } from '@mui/material';
-import UnfoldLessIcon from '@mui/icons-material/UnfoldLess';
-import UnfoldMoreIcon from '@mui/icons-material/UnfoldMore';
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
-import GridViewIcon from '@mui/icons-material/GridView';
-import ViewListIcon from '@mui/icons-material/ViewList';
-import AppsIcon from '@mui/icons-material/Apps';
-import KeyboardIcon from '@mui/icons-material/Keyboard';
-import SearchIcon from '@mui/icons-material/Search';
 
 // 根据环境选择使用真实API还是模拟API
 const isDevEnvironment = import.meta.env.DEV;
@@ -109,20 +87,15 @@ const DEFAULT_CONFIGS = {
   'site.iconApi': 'https://www.faviconextractor.com/favicon/{domain}?larger=true',
   'site.searchBoxEnabled': 'true',
   'site.searchBoxGuestEnabled': 'true',
-  // 内置毛玻璃拟态（半透明卡片 + 模糊 + 深色白字），默认开启；可在 个性化设置→动态效果 中关闭
   'site.glassEffect': 'false',
-  // 背景特效：粒子 / 背景虚化（动态效果 → 背景特效）
   'site.particlesEnabled': 'false',
   'site.backgroundBlur': 'false',
-  // 动效：卡片悬浮 / 平滑滚动 / 减少动画（动态效果）
   'site.cardAnimation': 'false',
   'site.smoothScroll': 'false',
   'site.reduceMotion': 'false',
-  // 性能优化：紧凑模式 / 图标懒加载 / 图标本地缓存
   'site.compactMode': 'false',
   'site.lazyLoadImages': 'false',
   'site.imageCache': 'false',
-  // 外观增强：主题色板 / 隐藏顶部欢迎区 / 首页快捷直达栏
   'site.themePreset': 'terracotta',
   'site.hideHero': 'false',
   'site.showQuickAccess': 'true',
@@ -136,147 +109,29 @@ function readInitialSwrSnapshot() {
 function App() {
   const [initialSnapshot] = useState(() => readInitialSwrSnapshot());
 
-  // ========== 主题（三态：跟随系统 / 浅色 / 深色） ==========
-  const [themePreference, setThemePreference] = useState<ThemePreference>(() => {
-    try {
-      const saved = localStorage.getItem('theme');
-      if (saved === 'dark' || saved === 'light' || saved === 'system') return saved;
-    } catch {
-      // 忽略存储不可用
-    }
-    return 'system';
-  });
+  // ========== 本地偏好（主题 / 布局密度 / 排序 / 内外网模式 / 侧栏固定 / 诊断面板） ==========
+  const {
+    themePreference,
+    darkMode,
+    toggleTheme,
+    layoutMode,
+    handleLayoutChange,
+    siteSortOrder,
+    handleSiteSortChange,
+    networkMode,
+    toggleNetworkMode,
+    sidebarPinned,
+    toggleSidebarPinned,
+    devOptions,
+    handleDevOptionChange,
+  } = useWorkspacePreferences();
 
-  const [systemPrefersDark, setSystemPrefersDark] = useState(() =>
-    typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : true
-  );
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
-
-  const darkMode = themePreference === 'system' ? systemPrefersDark : themePreference === 'dark';
-
-  const toggleTheme = useCallback(() => {
-    setThemePreference((prev) => {
-      const next: ThemePreference =
-        prev === 'system' ? 'light' : prev === 'light' ? 'dark' : 'system';
-      try {
-        localStorage.setItem('theme', next);
-      } catch {
-        // 忽略隐私模式存储限制
-      }
-      return next;
-    });
-  }, []);
-
-  // ========== 最近访问记录（供 ⌘K 空态快速直达） ==========
+  // ========== 最近访问记录 ==========
   const [recentSiteIds, setRecentSiteIds] = useState<number[]>(() => getRecentSiteIds());
 
   const handleSiteVisit = useCallback((siteId: number) => {
     setRecentSiteIds((prev) => [siteId, ...prev.filter((id) => id !== siteId)].slice(0, 8));
   }, []);
-
-  // ========== 本地 + 云端同步收藏（置顶） ==========
-  // 未登录/访客仅存本机 localStorage；管理员登录后同步至 D1 configs['user.favoriteSiteIds']。
-  const CLOUD_FAVORITES_KEY = 'user.favoriteSiteIds';
-  const [favoriteIds, setFavoriteIds] = useState<Set<number>>(() => {
-    try {
-      const raw = localStorage.getItem('favoriteSites');
-      return raw ? new Set<number>(JSON.parse(raw)) : new Set<number>();
-    } catch {
-      return new Set<number>();
-    }
-  });
-  const favoriteIdsRef = useRef(favoriteIds);
-  favoriteIdsRef.current = favoriteIds;
-  const cloudFavUploadedOnceRef = useRef(false);
-
-  // ========== 内外网双链接访问模式（默认公网，切换持久存 localStorage） ==========
-  const [networkMode, setNetworkMode] = useState<'external' | 'internal'>(() => {
-    try {
-      return localStorage.getItem('navihive_network_mode') === 'internal' ? 'internal' : 'external';
-    } catch {
-      return 'external';
-    }
-  });
-  const toggleNetworkMode = useCallback(() => {
-    setNetworkMode((prev) => {
-      const next = prev === 'external' ? 'internal' : 'external';
-      try {
-        localStorage.setItem('navihive_network_mode', next);
-      } catch {
-        // 忽略存储不可用
-      }
-      return next;
-    });
-  }, []);
-
-  // ========== 开发者选项（本地诊断工具） ==========
-  // 存 localStorage（仅当前浏览器生效），不落 D1 全局配置。
-  // fps 默认值：开发环境开、生产关，可在 个性化设置 → 开发者 中随时切换。
-  const DEV_OPTIONS_KEY = 'navihive_dev_options';
-  const [devOptions, setDevOptions] = useState(() => {
-    try {
-      const raw = localStorage.getItem(DEV_OPTIONS_KEY);
-      const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-      return {
-        fps: typeof parsed.fps === 'boolean' ? parsed.fps : import.meta.env.DEV,
-        log: parsed.log === true,
-      };
-    } catch {
-      return { fps: import.meta.env.DEV, log: false };
-    }
-  });
-
-  const handleDevOptionChange = useCallback((key: 'fps' | 'log', value: boolean) => {
-    setDevOptions((prev) => {
-      const next = { ...prev, [key]: value };
-      try {
-        localStorage.setItem(DEV_OPTIONS_KEY, JSON.stringify(next));
-      } catch {
-        // 存储不可用时静默降级
-      }
-      return next;
-    });
-  }, []);
-
-  // ========== 本地布局密度（标准网格 / 紧凑列表 / 极简图标墙） ==========
-  const [layoutMode, setLayoutMode] = useState<'grid' | 'list' | 'icons'>(() => {
-    try {
-      const saved = localStorage.getItem('navihive_layout_mode');
-      if (saved === 'list' || saved === 'icons' || saved === 'grid') return saved;
-    } catch {
-      // 忽略存储不可用
-    }
-    return 'grid';
-  });
-
-  useEffect(() => {
-    const html = document.documentElement;
-    if (layoutMode === 'grid') {
-      html.removeAttribute('data-layout');
-    } else {
-      html.setAttribute('data-layout', layoutMode);
-    }
-  }, [layoutMode]);
-
-  const handleLayoutChange = useCallback(
-    (_e: React.MouseEvent<HTMLElement>, next: 'grid' | 'list' | 'icons' | null) => {
-      if (!next) return;
-      setLayoutMode(next);
-      try {
-        localStorage.setItem('navihive_layout_mode', next);
-      } catch {
-        // 忽略存储不可用
-      }
-    },
-    []
-  );
 
   // ========== 全局搜索 Command Palette 与快捷键面板 ==========
   const [openSearch, setOpenSearch] = useState(false);
@@ -389,6 +244,15 @@ function App() {
     },
   });
 
+  // ========== 云端 + 本地收藏同步 ==========
+  const { favoriteIds, toggleFavorite } = useCloudFavorites({
+    api,
+    isAuthenticated,
+    isAuthChecking,
+    configs,
+    setConfigs,
+  });
+
   // 数据或配置更新时同步刷新本地 SWR 快照（仅在已进入内容页后写入）
   useEffect(() => {
     if (isAuthChecking || (isAuthRequired && !isAuthenticated)) return;
@@ -397,94 +261,11 @@ function App() {
     writeSnapshot(scope, groups, configs);
   }, [groups, configs, isAuthChecking, isAuthRequired, isAuthenticated, loading]);
 
-  // 管理员收藏云端双向同步：云端 configs['user.favoriteSiteIds'] 优先；首次无云端数据时上传本地收藏
-  useEffect(() => {
-    if (!isAuthenticated || isAuthChecking) return;
-    const rawCloud = configs[CLOUD_FAVORITES_KEY];
-    if (typeof rawCloud === 'string') {
-      try {
-        const parsed = JSON.parse(rawCloud);
-        if (Array.isArray(parsed)) {
-          const validIds = parsed.filter(
-            (id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0
-          );
-          const nextSet = new Set<number>(validIds);
-          const nextKey = [...nextSet].sort((a, b) => a - b).join(',');
-          const currKey = [...favoriteIdsRef.current].sort((a, b) => a - b).join(',');
-          if (nextKey !== currKey) {
-            favoriteIdsRef.current = nextSet;
-            setFavoriteIds(nextSet);
-            try {
-              localStorage.setItem('favoriteSites', JSON.stringify([...nextSet]));
-            } catch {
-              // 忽略存储不可用
-            }
-          }
-          cloudFavUploadedOnceRef.current = true;
-        }
-      } catch {
-        // 云端收藏 JSON 异常时忽略
-      }
-      return;
-    }
-
-    if (!cloudFavUploadedOnceRef.current && favoriteIdsRef.current.size > 0) {
-      cloudFavUploadedOnceRef.current = true;
-      const serialized = JSON.stringify([...favoriteIdsRef.current]);
-      setConfigs((prev) => ({ ...prev, [CLOUD_FAVORITES_KEY]: serialized }));
-      void api.setConfig(CLOUD_FAVORITES_KEY, serialized).catch(() => {});
-    }
-  }, [isAuthenticated, isAuthChecking, configs]);
-
-  const toggleFavorite = useCallback(
-    (siteId: number) => {
-      const next = new Set(favoriteIdsRef.current);
-      if (next.has(siteId)) {
-        next.delete(siteId);
-      } else {
-        next.add(siteId);
-      }
-      favoriteIdsRef.current = next;
-      setFavoriteIds(next);
-      const serialized = JSON.stringify([...next]);
-      try {
-        localStorage.setItem('favoriteSites', serialized);
-      } catch {
-        // 存储不可用时静默降级
-      }
-      if (isAuthenticated) {
-        setConfigs((prev) => ({ ...prev, [CLOUD_FAVORITES_KEY]: serialized }));
-        void api.setConfig(CLOUD_FAVORITES_KEY, serialized).catch(() => {});
-      }
-    },
-    [isAuthenticated]
-  );
-
   // ========== 排序与视图 ==========
   const [sortMode, setSortMode] = useState<SortMode>(SortMode.None);
   const [currentSortingGroupId, setCurrentSortingGroupId] = useState<number | null>(null);
   const [activeGroupId, setActiveGroupId] = useState<number | null>(null);
   const [isFavoritesView, setIsFavoritesView] = useState(false);
-
-  // 桌面端侧栏折叠态（默认展开，持久存 localStorage）
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
-    try {
-      return localStorage.getItem('navihive_sidebar_collapsed') === 'true';
-    } catch {
-      return false;
-    }
-  });
-  const toggleSidebarCollapsed = useCallback(() => {
-    setSidebarCollapsed((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem('navihive_sidebar_collapsed', String(next));
-      } catch {
-        // 忽略存储不可用
-      }
-      return next;
-    });
-  }, []);
 
   // 全局「浏览 / 布局管理」模式开关：默认保持纯净浏览视图，开启后才展示分组拖拽与管理按钮
   const [isEditWorkspace, setIsEditWorkspace] = useState(false);
@@ -499,7 +280,7 @@ function App() {
     });
   }, []);
 
-  // 选中分组的“自动展开”信号与全局一键全部折叠/展开信号
+  // 选中分组自动展开 & 全部折叠/展开信号
   const [expandSignal, setExpandSignal] = useState<{ id: number; n: number } | null>(null);
   const [allCollapsed, setAllCollapsed] = useState(false);
   const [collapseAllSignal, setCollapseAllSignal] = useState<{
@@ -515,21 +296,16 @@ function App() {
     });
   }, []);
 
-  // 回到顶部悬浮按钮显隐（被动滚动监听，零主线程阻塞）
+  // 回到顶部悬浮按钮显隐
   const [showBackToTop, setShowBackToTop] = useState(false);
   useEffect(() => {
-    const onScroll = () => {
-      setShowBackToTop(window.scrollY > 420);
-    };
+    const onScroll = () => setShowBackToTop(window.scrollY > 420);
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
-  // 虚拟化分组列表的滚动句柄：全部视图下侧栏/搜索跳转需按 index 滚动
-  //（目标分组元素可能尚未挂载，getElementById + scrollIntoView 会失效）
   const virtualGroupListRef = useRef<VirtualizedGroupListHandle>(null);
 
-  // 滚到某个分组：虚拟化列表挂载时用 scrollToIndex，否则回退到元素级 scrollIntoView。
   const scrollToGroup = useCallback((groupId: number) => {
     if (virtualGroupListRef.current) {
       virtualGroupListRef.current.scrollToGroup(groupId);
@@ -578,18 +354,6 @@ function App() {
     [scrollToGroup]
   );
 
-  const sensors = useSensors(
-    useSensor(PointerSensor, {
-      activationConstraint: { distance: 1, delay: 0 },
-    }),
-    useSensor(TouchSensor, {
-      activationConstraint: { delay: 100, tolerance: 3 },
-    }),
-    useSensor(KeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
-    })
-  );
-
   const [isGroupOrderUpdating, setIsGroupOrderUpdating] = useState(false);
   const groupOrderUpdateLockRef = useRef(false);
 
@@ -625,20 +389,10 @@ function App() {
     setCurrentSortingGroupId(null);
   };
 
-  const handleGroupDragEnd = useCallback(
-    async (event: DragEndEvent) => {
-      const { active, over } = event;
-      if (!over || active.id === over.id || groupOrderUpdateLockRef.current) return;
-
-      const oldIndex = groups.findIndex((group) => `group-${group.id}` === active.id);
-      const newIndex = groups.findIndex((group) => `group-${group.id}` === over.id);
-      if (oldIndex < 0 || newIndex < 0) return;
-
+  const handleReorderGroups = useCallback(
+    async (reorderedGroups: GroupWithSites[]) => {
+      if (groupOrderUpdateLockRef.current) return;
       const previousGroups = groups;
-      const reorderedGroups = arrayMove(groups, oldIndex, newIndex).map((group, index) => ({
-        ...group,
-        order_num: index,
-      }));
       groupOrderUpdateLockRef.current = true;
       setIsGroupOrderUpdating(true);
       setGroups(reorderedGroups);
@@ -660,7 +414,7 @@ function App() {
     [fetchData, groups, handleError, setGroups]
   );
 
-  // 搜索框总开关 + 访客开关（侧栏入口、TopBar 按钮、⌘K 快捷键统一复用）
+  // 搜索框总开关 + 访客开关
   const showSearchBox =
     effectiveConfigs['site.searchBoxEnabled'] !== 'false' &&
     (isAuthenticated || effectiveConfigs['site.searchBoxGuestEnabled'] !== 'false');
@@ -673,7 +427,7 @@ function App() {
 
   useSearchShortcut(handleOpenSearch);
 
-  // 派生集合（useMemo 避免每次渲染重复 flatMap）
+  // 派生集合
   const allSites = useMemo(() => groups.flatMap((g) => g.sites || []), [groups]);
 
   const hasAnyInternalUrl = useMemo(
@@ -730,23 +484,26 @@ function App() {
     [allSites, favoriteIds]
   );
 
-  // 如果清空了全部收藏且当前处于收藏视图，自动切回全部站点
   useEffect(() => {
     if (isFavoritesView && favoriteSites.length === 0) {
       setIsFavoritesView(false);
     }
   }, [isFavoritesView, favoriteSites.length]);
 
+  const activeGroup = useMemo(
+    () => (activeGroupId === null ? null : groups.find((g) => g.id === activeGroupId) || null),
+    [activeGroupId, groups]
+  );
+
   const currentViewLabel = useMemo(() => {
     if (isFavoritesView) return '我的收藏';
     if (activeGroupId === null) return '全部站点';
-    return groups.find((g) => g.id === activeGroupId)?.name || '导航分组';
-  }, [isFavoritesView, activeGroupId, groups]);
+    return activeGroup?.name || '导航分组';
+  }, [isFavoritesView, activeGroupId, activeGroup]);
 
-  // ========== 自动分组：按 URL 域名归入同名分组（使用 batchMoveSites 批量提交） ==========
+  // 自动分组
   const handleAutoGroup = useCallback(async (): Promise<string> => {
     try {
-      // 1. 汇总每个域名下的站点（记录当前 group_id 以便跳过已在目标组的站点）
       const domainToSites = new Map<string, Array<{ id: number; groupId: number }>>();
       for (const g of groups) {
         for (const s of g.sites ?? []) {
@@ -766,7 +523,6 @@ function App() {
       let created = 0;
       let moved = 0;
 
-      // 2. 逐域名批量移动：复用同名分组，没有则新建，并用单次 batchMoveSites 替代逐条请求
       for (const [domain, items] of domainToSites) {
         let targetGroupId = groupNameToId.get(domain) ?? null;
         if (targetGroupId == null) {
@@ -795,28 +551,23 @@ function App() {
     }
   }, [groups, fetchData]);
 
-  // ========== 新增分组/站点/导入对话框（独立组件隔离表单输入重渲染） ==========
+  // ========== 对话框状态 ==========
   const [openAddGroup, setOpenAddGroup] = useState(false);
   const [openAddSite, setOpenAddSite] = useState(false);
   const [addSiteTargetGroupId, setAddSiteTargetGroupId] = useState<number | null>(null);
   const [openImport, setOpenImport] = useState(false);
 
-  const handleOpenAddGroup = useCallback(() => {
-    setOpenAddGroup(true);
-  }, []);
-
+  const handleOpenAddGroup = useCallback(() => setOpenAddGroup(true), []);
   const handleCloseAddGroup = useCallback(() => setOpenAddGroup(false), []);
-
   const handleOpenAddSite = useCallback((groupId: number) => {
     setAddSiteTargetGroupId(groupId);
     setOpenAddSite(true);
   }, []);
-
   const handleCloseAddSite = useCallback(() => setOpenAddSite(false), []);
   const handleOpenImport = useCallback(() => setOpenImport(true), []);
   const handleCloseImport = useCallback(() => setOpenImport(false), []);
 
-  // 全局单键快捷键：t 切主题 / n 新增站点（管理员） / ? 打开快捷键速查表
+  // 全局单键快捷键：t 切主题 / e 布局管理 / n 新增站点 / ? 快捷键面板
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -849,11 +600,8 @@ function App() {
   const layoutViewMode: 'readonly' | 'edit' =
     isAuthenticated && isEditWorkspace ? 'edit' : 'readonly';
 
-  // 渲染单个分组卡片：普通模式全量渲染与虚拟化列表（renderGroup）共用同一实现，
-  // 保证两种路径下 GroupCard 收到的 props 完全一致。
-  // 注意：必须定义在所有被依赖的 callback 之后（configs/handleSaveSiteOrder 等在下方声明）。
   const renderGroupCard = useCallback(
-    (group: GroupWithSites) => (
+    (group: GroupWithSites, groupDragProps?: GroupDragProps) => (
       <GroupCard
         group={group}
         expandSignal={expandSignal}
@@ -881,6 +629,9 @@ function App() {
         onCopyUrl={handleCopyUrl}
         onSiteVisit={handleSiteVisit}
         networkMode={networkMode}
+        siteSortOrder={siteSortOrder}
+        recentSiteIds={recentSiteIds}
+        groupDragProps={groupDragProps}
       />
     ),
     [
@@ -907,17 +658,33 @@ function App() {
       handleCopyUrl,
       handleSiteVisit,
       networkMode,
+      siteSortOrder,
+      recentSiteIds,
     ]
   );
 
-  // ========== 新增功能对话框状态 ==========
+  const handleExportHtmlBookmarks = useCallback(async () => {
+    const { exportBookmarksToHtml } = await import('./utils/bookmarkParser');
+    const html = exportBookmarksToHtml(groups, effectiveConfigs['site.name'] || 'NaviHive');
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const blobUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = `导航站书签_${new Date().toISOString().slice(0, 10)}.html`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+    setToastMessage('已导出浏览器通用 HTML 书签');
+    setToastOpen(true);
+  }, [groups, effectiveConfigs]);
+
   const [openLinkChecker, setOpenLinkChecker] = useState(false);
   const [openBookmarklet, setOpenBookmarklet] = useState(false);
   const [openBatchMove, setOpenBatchMove] = useState(false);
   const [openEnhancedSettings, setOpenEnhancedSettings] = useState(false);
   const [editingSiteFromChecker, setEditingSiteFromChecker] = useState<Site | null>(null);
 
-  // ========== 书签脚本弹窗模式 ==========
   const [bookmarkletData, setBookmarkletData] = useState<{
     title: string;
     url: string;
@@ -925,8 +692,6 @@ function App() {
     description: string;
   } | null>(null);
 
-  // ========== useEffect ==========
-  // checkAuthStatus 每次渲染都会变化（useAuth 内部依赖内联回调），用 ref 保持「仅挂载时执行一次」的语义
   const checkAuthStatusRef = useRef(checkAuthStatus);
   checkAuthStatusRef.current = checkAuthStatus;
 
@@ -980,7 +745,6 @@ function App() {
     };
   }, [customCss]);
 
-  // 把开关型配置和主题色板同步到 <html> 的 data-* 属性：纯 CSS 变量生效，零 React 重渲染
   useEffect(() => {
     const html = document.documentElement;
     const syncAttr = (name: string, value: string | undefined) => {
@@ -1027,14 +791,12 @@ function App() {
     }
   }, [activeBackgroundImage]);
 
-  // BroadcastChannel 跨标签页自动刷新
   useEffect(() => {
     let channel: BroadcastChannel | null = null;
     try {
       channel = new BroadcastChannel('navihive-updates');
       channel.onmessage = (event) => {
         if (event.data?.type === 'bookmark-added' || event.data?.type === 'data-changed') {
-          // 静默刷新：不触发骨架屏，避免整页闪烁
           fetchData({ silent: true });
         }
       };
@@ -1046,7 +808,6 @@ function App() {
     };
   }, [fetchData]);
 
-  // 页面可见性变化自动刷新
   const isFirstVisibleRef = useRef(true);
   useEffect(() => {
     const handleVisibilityChange = () => {
@@ -1055,7 +816,6 @@ function App() {
           isFirstVisibleRef.current = false;
           return;
         }
-        // 静默刷新：切回标签页时后台更新，避免骨架屏闪烁
         fetchData({ silent: true });
       }
     };
@@ -1063,9 +823,6 @@ function App() {
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, [fetchData]);
 
-  // ========== 渲染 ==========
-
-  // 认证检查中
   if (isAuthChecking) {
     return (
       <ThemeProvider theme={theme}>
@@ -1085,7 +842,6 @@ function App() {
     );
   }
 
-  // 需要登录
   if (isAuthRequired && !isAuthenticated) {
     return (
       <ThemeProvider theme={theme}>
@@ -1099,22 +855,23 @@ function App() {
             bgcolor: 'var(--color-canvas)',
           }}
         >
-          <LoginForm
-            onLogin={handleLogin}
-            onGuestLogin={handleGuestLogin}
-            guestAvailable={guestAvailable}
-            loading={loginLoading}
-            error={loginError}
-            darkMode={darkMode}
-            themePreference={themePreference}
-            onToggleTheme={toggleTheme}
-          />
+          <Suspense fallback={<CircularProgress size={40} />}>
+            <LoginForm
+              onLogin={handleLogin}
+              onGuestLogin={handleGuestLogin}
+              guestAvailable={guestAvailable}
+              loading={loginLoading}
+              error={loginError}
+              darkMode={darkMode}
+              themePreference={themePreference}
+              onToggleTheme={toggleTheme}
+            />
+          </Suspense>
         </Box>
       </ThemeProvider>
     );
   }
 
-  // 书签脚本弹窗模式
   if (bookmarkletData) {
     return (
       <ThemeProvider theme={theme}>
@@ -1153,7 +910,6 @@ function App() {
     <ThemeProvider theme={theme}>
       <CssBaseline />
 
-      {/* 错误提示 Snackbar */}
       <Snackbar
         open={snackbarOpen}
         autoHideDuration={6000}
@@ -1170,7 +926,6 @@ function App() {
         </Alert>
       </Snackbar>
 
-      {/* 导入结果提示 Snackbar */}
       <Snackbar
         open={importResultOpen}
         autoHideDuration={6000}
@@ -1193,7 +948,6 @@ function App() {
         </Alert>
       </Snackbar>
 
-      {/* 轻提示 Snackbar（复制链接等） */}
       <Snackbar
         open={toastOpen}
         autoHideDuration={2000}
@@ -1214,7 +968,6 @@ function App() {
         </Alert>
       </Snackbar>
 
-      {/* 乐观删除 5 秒可撤销 Snackbar */}
       <Snackbar
         open={Boolean(pendingUndo)}
         onClose={(_e, reason) => {
@@ -1253,7 +1006,7 @@ function App() {
         backgroundOpacity={effectiveConfigs['site.backgroundOpacity']}
         backgroundBlur={effectiveConfigs['site.backgroundBlur'] === 'true'}
         particles={effectiveConfigs['site.particlesEnabled'] === 'true'}
-        sidebarCollapsed={sidebarCollapsed}
+        sidebarPinned={sidebarPinned}
         sidebar={
           <Sidebar
             groups={groups}
@@ -1263,8 +1016,8 @@ function App() {
             isAuthenticated={isAuthenticated}
             viewMode={isAuthenticated ? 'authenticated' : 'readonly'}
             isGuestMode={isGuestMode}
-            collapsed={sidebarCollapsed}
-            onToggleCollapse={toggleSidebarCollapsed}
+            pinned={sidebarPinned}
+            onTogglePin={toggleSidebarPinned}
             configs={effectiveConfigs}
             onGroupClick={handleSidebarGroupClick}
             onAddGroup={handleOpenAddGroup}
@@ -1289,6 +1042,7 @@ function App() {
             onOpenSearch={handleOpenSearch}
             onToggleTheme={toggleTheme}
             onOpenExport={() => handleExportData(groups, configs)}
+            onExportHtml={() => void handleExportHtmlBookmarks()}
             onOpenImport={handleOpenImport}
             onOpenLinkChecker={() => setOpenLinkChecker(true)}
             onOpenBookmarklet={() => setOpenBookmarklet(true)}
@@ -1314,248 +1068,28 @@ function App() {
             zIndex: 2,
           }}
         >
-          {!hideHero ? (
-            <Box
-              className='hero-header'
-              sx={{
-                mb: 2.25,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 2,
-                flexWrap: 'wrap',
-              }}
-            >
-              <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1.5, flexWrap: 'wrap' }}>
-                <Typography
-                  component='h1'
-                  sx={{
-                    color: 'var(--text-primary)',
-                    fontFamily: 'var(--font-heading)',
-                    fontSize: { xs: '1.25rem', md: '1.5rem' },
-                    fontWeight: 720,
-                    lineHeight: 1.2,
-                    letterSpacing: '-0.025em',
-                  }}
-                >
-                  {isFavoritesView
-                    ? '我的收藏'
-                    : activeGroupId === null
-                      ? effectiveConfigs['site.name'] || '你的数字工作台'
-                      : currentViewLabel}
-                </Typography>
-                <Typography
-                  component='p'
-                  className='tabular-nums'
-                  sx={{
-                    color: 'var(--text-tertiary)',
-                    fontSize: '12.5px',
-                    lineHeight: 1.4,
-                  }}
-                >
-                  {isFavoritesView
-                    ? `共收藏 ${favoriteSites.length} 个常用站点（${
-                        isAuthenticated ? '已云端同步' : '当前浏览器本地'
-                      }）`
-                    : activeGroupId === null
-                      ? `${groups.length} 个分组 · ${allSites.length} 个网站`
-                      : `当前分组共 ${
-                          groups.find((g) => g.id === activeGroupId)?.sites.length || 0
-                        } 个站点`}
-                </Typography>
-              </Box>
-
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                {showSearchBox && (
-                  <Button
-                    size='small'
-                    variant='outlined'
-                    onClick={handleOpenSearch}
-                    startIcon={<SearchIcon sx={{ fontSize: 16 }} />}
-                    sx={{
-                      px: 1.25,
-                      minHeight: 32,
-                      borderColor: 'var(--color-border)',
-                      bgcolor: 'var(--color-card)',
-                      color: 'var(--text-secondary)',
-                      fontSize: '12.5px',
-                      justifyContent: 'space-between',
-                      gap: 1.5,
-                      '&:hover': {
-                        borderColor: 'var(--color-border-strong)',
-                        bgcolor: 'var(--color-card-hover)',
-                        color: 'var(--text-primary)',
-                      },
-                    }}
-                  >
-                    <span>搜索 {allSites.length} 个站点…</span>
-                    <Box
-                      component='kbd'
-                      sx={{
-                        display: { xs: 'none', sm: 'inline-block' },
-                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                        fontSize: '10.5px',
-                        px: 0.6,
-                        py: 0.1,
-                        borderRadius: '4px',
-                        bgcolor: 'var(--color-surface)',
-                        border: '1px solid var(--color-border)',
-                        color: 'var(--text-tertiary)',
-                      }}
-                    >
-                      ⌘K
-                    </Box>
-                  </Button>
-                )}
-
-                <ToggleButtonGroup
-                  value={layoutMode}
-                  exclusive
-                  size='small'
-                  onChange={handleLayoutChange}
-                  aria-label='切换视图布局'
-                  sx={{
-                    '& .MuiToggleButton-root': {
-                      px: 1,
-                      py: 0.5,
-                      borderColor: 'var(--color-border)',
-                      color: 'var(--text-secondary)',
-                      '&.Mui-selected': {
-                        color: 'var(--color-accent)',
-                        bgcolor: 'var(--color-accent-dim)',
-                        borderColor: 'var(--color-accent-muted)',
-                      },
-                    },
-                  }}
-                >
-                  <ToggleButton value='grid' aria-label='标准卡片视图'>
-                    <Tooltip title='标准卡片'>
-                      <GridViewIcon sx={{ fontSize: 16 }} />
-                    </Tooltip>
-                  </ToggleButton>
-                  <ToggleButton value='list' aria-label='紧凑列表视图'>
-                    <Tooltip title='紧凑列表'>
-                      <ViewListIcon sx={{ fontSize: 16 }} />
-                    </Tooltip>
-                  </ToggleButton>
-                  <ToggleButton value='icons' aria-label='极简图标墙'>
-                    <Tooltip title='极简图标墙'>
-                      <AppsIcon sx={{ fontSize: 16 }} />
-                    </Tooltip>
-                  </ToggleButton>
-                </ToggleButtonGroup>
-
-                {!isFavoritesView && activeGroupId === null && groups.length > 1 && (
-                  <Button
-                    size='small'
-                    variant='outlined'
-                    onClick={handleToggleCollapseAll}
-                    startIcon={
-                      allCollapsed ? (
-                        <UnfoldMoreIcon fontSize='small' />
-                      ) : (
-                        <UnfoldLessIcon fontSize='small' />
-                      )
-                    }
-                    sx={{
-                      borderColor: 'var(--color-border)',
-                      color: 'var(--text-secondary)',
-                      '&:hover': {
-                        borderColor: 'var(--color-border-strong)',
-                        bgcolor: 'var(--color-card-hover)',
-                      },
-                    }}
-                  >
-                    {allCollapsed ? '全部展开' : '全部折叠'}
-                  </Button>
-                )}
-
-                <Tooltip title='键盘快捷键 (?)'>
-                  <IconButton
-                    size='small'
-                    aria-label='键盘快捷键'
-                    onClick={() => setOpenShortcuts(true)}
-                    sx={{
-                      border: '1px solid var(--color-border)',
-                      color: 'var(--text-tertiary)',
-                      '&:hover': {
-                        color: 'var(--text-primary)',
-                        borderColor: 'var(--color-border-strong)',
-                        bgcolor: 'var(--color-card-hover)',
-                      },
-                    }}
-                  >
-                    <KeyboardIcon sx={{ fontSize: 16 }} />
-                  </IconButton>
-                </Tooltip>
-              </Box>
-            </Box>
-          ) : (
-            <Box
-              sx={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'flex-end',
-                gap: 1,
-                mb: 1.5,
-              }}
-            >
-              <ToggleButtonGroup
-                value={layoutMode}
-                exclusive
-                size='small'
-                onChange={handleLayoutChange}
-                aria-label='切换视图布局'
-                sx={{
-                  '& .MuiToggleButton-root': {
-                    px: 1,
-                    py: 0.4,
-                    borderColor: 'var(--color-border)',
-                    color: 'var(--text-secondary)',
-                    '&.Mui-selected': {
-                      color: 'var(--color-accent)',
-                      bgcolor: 'var(--color-accent-dim)',
-                      borderColor: 'var(--color-accent-muted)',
-                    },
-                  },
-                }}
-              >
-                <ToggleButton value='grid' aria-label='标准卡片视图'>
-                  <Tooltip title='标准卡片'>
-                    <GridViewIcon sx={{ fontSize: 16 }} />
-                  </Tooltip>
-                </ToggleButton>
-                <ToggleButton value='list' aria-label='紧凑列表视图'>
-                  <Tooltip title='紧凑列表'>
-                    <ViewListIcon sx={{ fontSize: 16 }} />
-                  </Tooltip>
-                </ToggleButton>
-                <ToggleButton value='icons' aria-label='极简图标墙'>
-                  <Tooltip title='极简图标墙'>
-                    <AppsIcon sx={{ fontSize: 16 }} />
-                  </Tooltip>
-                </ToggleButton>
-              </ToggleButtonGroup>
-
-              {!isFavoritesView && activeGroupId === null && groups.length > 1 && (
-                <Button
-                  size='small'
-                  variant='text'
-                  onClick={handleToggleCollapseAll}
-                  startIcon={
-                    allCollapsed ? (
-                      <UnfoldMoreIcon fontSize='small' />
-                    ) : (
-                      <UnfoldLessIcon fontSize='small' />
-                    )
-                  }
-                  sx={{ color: 'var(--text-secondary)' }}
-                >
-                  {allCollapsed ? '全部展开' : '全部折叠'}
-                </Button>
-              )}
-            </Box>
-          )}
+          <WorkspaceHeader
+            hideHero={hideHero}
+            siteName={effectiveConfigs['site.name']}
+            currentViewLabel={currentViewLabel}
+            isFavoritesView={isFavoritesView}
+            activeGroupId={activeGroupId}
+            activeGroupSiteCount={activeGroup?.sites.length || 0}
+            isAuthenticated={isAuthenticated}
+            isEditMode={layoutViewMode === 'edit'}
+            groupCount={groups.length}
+            siteCount={allSites.length}
+            favoriteCount={favoriteSites.length}
+            showSearchBox={showSearchBox}
+            layoutMode={layoutMode}
+            siteSortOrder={siteSortOrder}
+            allCollapsed={allCollapsed}
+            onOpenSearch={handleOpenSearch}
+            onLayoutChange={handleLayoutChange}
+            onSiteSortChange={handleSiteSortChange}
+            onToggleCollapseAll={handleToggleCollapseAll}
+            onOpenShortcuts={() => setOpenShortcuts(true)}
+          />
 
           {!loading &&
             groups.length > 0 &&
@@ -1572,7 +1106,6 @@ function App() {
               />
             )}
 
-          {/* 排序模式工具栏 */}
           {sortMode !== SortMode.None && (
             <Box sx={{ display: 'flex', gap: 1, mb: 3, alignItems: 'center' }}>
               <Typography
@@ -1660,39 +1193,17 @@ function App() {
           )}
 
           {!loading && groups.length > 0 && !isFavoritesView && (
-            <Box
-              sx={{
-                '& > *': { mb: 3 },
-                minHeight: '100px',
-              }}
-            >
+            <Box sx={{ '& > *': { mb: 3 }, minHeight: '100px' }}>
               {layoutViewMode === 'edit' && !activeGroupId && sortMode === SortMode.None ? (
-                <DndContext
-                  sensors={sensors}
-                  collisionDetection={closestCenter}
-                  onDragEnd={handleGroupDragEnd}
-                >
-                  <SortableContext
-                    items={groups.map((group) => `group-${group.id}`)}
-                    strategy={verticalListSortingStrategy}
-                  >
-                    <Stack spacing={2.5}>
-                      {groups.map((group) => (
-                        <Box
-                          key={`group-${group.id}`}
-                          id={`group-${group.id}`}
-                          className='group-card-lazy'
-                          sx={{ scrollMarginTop: '76px' }}
-                        >
-                          {renderGroupCard(group)}
-                        </Box>
-                      ))}
-                    </Stack>
-                  </SortableContext>
-                </DndContext>
-              ) : // 浏览全部视图且非编辑模式：用虚拟化列表（只渲染视口附近的分组卡片），
-              // 大幅降低几百个 GroupCard 同时挂载带来的初始绘制/滚动成本
-              !activeGroupId && layoutViewMode !== 'edit' ? (
+                <Suspense fallback={null}>
+                  <SortableGroupList
+                    groups={groups}
+                    isGroupOrderUpdating={isGroupOrderUpdating}
+                    onReorderGroups={(reordered) => void handleReorderGroups(reordered)}
+                    renderGroup={renderGroupCard}
+                  />
+                </Suspense>
+              ) : !activeGroupId && layoutViewMode !== 'edit' ? (
                 <VirtualizedGroupList
                   ref={virtualGroupListRef}
                   groups={groups}
@@ -1716,77 +1227,85 @@ function App() {
             </Box>
           )}
 
-          {/* 独立拆分的新增分组 / 新增站点（含智能抓取元信息）/ 导入数据 / 快捷键对话框 */}
-          <AddGroupDialog
-            open={openAddGroup}
-            defaultOrderNum={groups.length}
-            onClose={handleCloseAddGroup}
-            onCreate={handleCreateGroup}
-            onError={handleError}
-          />
-
-          <AddSiteDialog
-            open={openAddSite}
-            initialGroupId={addSiteTargetGroupId}
-            groups={groups}
-            iconApi={effectiveConfigs['site.iconApi']}
-            onClose={handleCloseAddSite}
-            onCreate={handleCreateSite}
-            onFetchMeta={(url) => api.fetchSiteMeta(url)}
-            onError={handleError}
-          />
-
-          <ImportDataDialog
-            open={openImport}
-            onClose={handleCloseImport}
-            onImport={handleImportData}
-            onImportPayload={handleImportPayload}
-            onSuccess={async (message) => {
-              setImportResultMessage(message);
-              setImportResultOpen(true);
-              await fetchConfigs();
-            }}
-            onError={handleError}
-          />
-
-          <ShortcutsDialog
-            open={openShortcuts}
-            isAuthenticated={isAuthenticated}
-            onClose={() => setOpenShortcuts(false)}
-          />
-
-          {/* 全局居中搜索面板（⌘K / Ctrl+K / /） */}
-          <SearchDialog
-            open={openSearch}
-            onClose={() => setOpenSearch(false)}
-            groups={groups}
-            sites={allSites}
-            recentSiteIds={recentSiteIds}
-            favoriteIds={favoriteIds}
-            networkMode={networkMode}
-            onInternalResultClick={handleSearchResultClick}
-            onSiteVisit={handleSiteVisit}
-          />
-
-          {editingSiteFromChecker && (
-            <SiteSettingsModal
-              site={editingSiteFromChecker}
-              groups={groups}
-              iconApi={effectiveConfigs['site.iconApi']}
-              onUpdate={(updated) => {
-                void handleSiteUpdate(updated);
-                setEditingSiteFromChecker(null);
-              }}
-              onDelete={(id) => {
-                void handleSiteDelete(id);
-                setEditingSiteFromChecker(null);
-              }}
-              onClose={() => setEditingSiteFromChecker(null)}
-            />
-          )}
-
-          {/* 低频管理对话框：按需懒加载 + 仅打开时挂载，零首屏/空闲负担 */}
+          {/* 全部对话框按需懒加载 + 条件挂载，零首屏 JS 负担 */}
           <Suspense fallback={null}>
+            {openAddGroup && (
+              <AddGroupDialog
+                open={openAddGroup}
+                defaultOrderNum={groups.length}
+                onClose={handleCloseAddGroup}
+                onCreate={handleCreateGroup}
+                onError={handleError}
+              />
+            )}
+
+            {openAddSite && (
+              <AddSiteDialog
+                open={openAddSite}
+                initialGroupId={addSiteTargetGroupId}
+                groups={groups}
+                iconApi={effectiveConfigs['site.iconApi']}
+                onClose={handleCloseAddSite}
+                onCreate={handleCreateSite}
+                onFetchMeta={(url) => api.fetchSiteMeta(url)}
+                onError={handleError}
+              />
+            )}
+
+            {openImport && (
+              <ImportDataDialog
+                open={openImport}
+                onClose={handleCloseImport}
+                onImport={handleImportData}
+                onImportPayload={handleImportPayload}
+                onSuccess={async (message) => {
+                  setImportResultMessage(message);
+                  setImportResultOpen(true);
+                  await fetchConfigs();
+                }}
+                onError={handleError}
+              />
+            )}
+
+            {openShortcuts && (
+              <ShortcutsDialog
+                open={openShortcuts}
+                isAuthenticated={isAuthenticated}
+                onClose={() => setOpenShortcuts(false)}
+              />
+            )}
+
+            {openSearch && (
+              <SearchDialog
+                open={openSearch}
+                onClose={() => setOpenSearch(false)}
+                groups={groups}
+                sites={allSites}
+                recentSiteIds={recentSiteIds}
+                favoriteIds={favoriteIds}
+                networkMode={networkMode}
+                onInternalResultClick={handleSearchResultClick}
+                onSiteVisit={handleSiteVisit}
+              />
+            )}
+
+            {editingSiteFromChecker && (
+              <SiteSettingsModal
+                site={editingSiteFromChecker}
+                groups={groups}
+                iconApi={effectiveConfigs['site.iconApi']}
+                onUpdate={(updated) => {
+                  void handleSiteUpdate(updated);
+                  setEditingSiteFromChecker(null);
+                }}
+                onDelete={(id) => {
+                  void handleSiteDelete(id);
+                  setEditingSiteFromChecker(null);
+                }}
+                onClose={() => setEditingSiteFromChecker(null)}
+              />
+            )}
+
             {openLinkChecker && (
               <LinkChecker
                 open={openLinkChecker}
@@ -1852,7 +1371,6 @@ function App() {
         </Container>
       </AppLayout>
 
-      {/* 长页面回到顶部悬浮按钮（滚动超出一屏才出现） */}
       {showBackToTop && (
         <IconButton
           aria-label='回到顶部'
@@ -1879,7 +1397,7 @@ function App() {
           <KeyboardArrowUpIcon fontSize='small' />
         </IconButton>
       )}
-      {/* 性能监控与调试日志浮层：懒加载，关闭时完全不进入首屏包 */}
+
       <Suspense fallback={null}>
         {(devOptions.fps || import.meta.env.VITE_SHOW_PERF === 'true') && <PerformanceMonitor />}
         {devOptions.log && <DebugLog />}
